@@ -50,6 +50,7 @@ void EndCard();
 
 bool BeginNavTab(const char *label, Icon icon, ImGuiTabItemFlags flags = 0);
 void UpdateNavInk(const char *tabBarId);
+bool SideNavItem(const char *id, const char *label, Icon icon, bool active);
 
 bool ToggleSwitch(const char *id, const char *label, bool *v, bool disabled = false);
 bool ToggleChip(const char *label, bool *v, bool locked = false);

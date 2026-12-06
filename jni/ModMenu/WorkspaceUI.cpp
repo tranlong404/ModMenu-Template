@@ -540,6 +540,46 @@ void UpdateNavInk(const char * /*tabBarId*/) {
     ink.hasTarget = false;
 }
 
+bool SideNavItem(const char *id, const char *label, Icon icon, bool active) {
+    ImGui::PushID(id);
+    const float availW = std::max(1.f, ImGui::GetContentRegionAvail().x);
+    const float rowH = std::max(34.f, ImGui::GetFrameHeight() + 6.f);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##SideNavBtn", {availW, rowH});
+    bool hovered = ImGui::IsItemHovered();
+    bool held = ImGui::IsItemActive();
+
+    const auto &c = Colors();
+    auto *draw = ImGui::GetWindowDrawList();
+    const float rounding = std::min(ImGui::GetStyle().TabRounding, rowH * 0.35f);
+
+    if (active) {
+        ImVec4 bg = ImVec4(c.brand.x, c.brand.y, c.brand.z, held ? 0.30f : (hovered ? 0.25f : 0.20f));
+        draw->AddRectFilled(p, {p.x + availW, p.y + rowH}, ImGui::GetColorU32(bg), rounding);
+        draw->AddRectFilled({p.x + 2.f, p.y + 6.f}, {p.x + 5.5f, p.y + rowH - 6.f},
+                            ImGui::GetColorU32(c.brand), 2.f);
+    } else if (hovered || held) {
+        ImVec4 bg = ImVec4(c.tabHover.x, c.tabHover.y, c.tabHover.z, held ? 0.78f : 0.55f);
+        draw->AddRectFilled(p, {p.x + availW, p.y + rowH}, ImGui::GetColorU32(bg), rounding);
+    }
+
+    const float iconSize = ImGui::GetFontSize() * 0.88f;
+    const float iconX = p.x + 12.f;
+    const float iconY = p.y + (rowH - iconSize) * 0.5f;
+    DrawIcon(icon, {iconX, iconY}, iconSize, ImGui::GetColorU32(active ? c.brand : c.dim));
+
+    const float textX = iconX + iconSize + 9.f;
+    const float textY = p.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+    const ImVec4 textCol = active ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
+                                  : Blend(ImGui::GetStyleColorVec4(ImGuiCol_Text), c.dim, 0.35f);
+    draw->PushClipRect({textX, p.y}, {p.x + availW - 6.f, p.y + rowH}, true);
+    draw->AddText({textX, textY}, ImGui::GetColorU32(textCol), label ? label : "");
+    draw->PopClipRect();
+
+    ImGui::PopID();
+    return clicked;
+}
+
 bool ToggleSwitch(const char *id, const char *label, bool *v, bool disabled) {
     static std::unordered_map<ImGuiID, float> animMap;
     ImGui::PushID(id);

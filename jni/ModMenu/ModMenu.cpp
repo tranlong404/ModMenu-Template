@@ -116,6 +116,7 @@ struct EngineState {
     bool fullScreen = false;
     bool resetWindow = true;
     bool showActiveOnly = false;
+    int activeTab = 0;
     std::string searchQuery;
     ImVec2 windowPos{40.f, 40.f};
     ImVec2 lastSize{0.f, 0.f};
@@ -1029,20 +1030,47 @@ void DrawFrame() {
                 WorkspaceUI::ToggleChip("Active Only", &S().showActiveOnly, false);
                 ImGui::Spacing();
 
-                if (ImGui::BeginTabBar("##ModTabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
-                    for (auto &tab : S().tabs) {
-                        if (WorkspaceUI::BeginNavTab(tab.title.c_str(), tab.icon)) {
-                            DrawFeatureTab(tab);
-                            ImGui::EndTabItem();
-                        }
+                const int settingsIdx = static_cast<int>(S().tabs.size());
+                S().activeTab = std::clamp(S().activeTab, 0, settingsIdx);
+
+                const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
+                const float sideW = std::clamp(bodyAvail.x * 0.24f, 112.f, 180.f);
+                const float gap = 10.f;
+
+                ImGui::BeginChild("ModSidebar", {sideW, bodyAvail.y}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollWithMouse);
+                for (int i = 0; i < static_cast<int>(S().tabs.size()); ++i) {
+                    char sid[32];
+                    std::snprintf(sid, sizeof(sid), "SideTab_%d", i);
+                    if (WorkspaceUI::SideNavItem(sid, S().tabs[i].title.c_str(), S().tabs[i].icon,
+                                                 S().activeTab == i)) {
+                        S().activeTab = i;
                     }
-                    if (WorkspaceUI::BeginNavTab("Settings", WorkspaceUI::Icon::Settings)) {
-                        DrawSettingsTab();
-                        ImGui::EndTabItem();
-                    }
-                    WorkspaceUI::UpdateNavInk("##ModTabs");
-                    ImGui::EndTabBar();
                 }
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                if (WorkspaceUI::SideNavItem("SideTab_Settings", "Settings", WorkspaceUI::Icon::Settings,
+                                             S().activeTab == settingsIdx)) {
+                    S().activeTab = settingsIdx;
+                }
+                {
+                    ImVec2 sp = ImGui::GetWindowPos(), ss = ImGui::GetWindowSize();
+                    ImGui::GetWindowDrawList()->AddLine(
+                        {sp.x + ss.x - 1.f, sp.y + 4.f}, {sp.x + ss.x - 1.f, sp.y + ss.y - 4.f},
+                        ImGui::GetColorU32(WorkspaceUI::Colors().border), 1.f);
+                }
+                ImGui::EndChild();
+
+                ImGui::SameLine(0.f, gap);
+                ImGui::BeginChild("ModContent", {0.f, bodyAvail.y}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                if (S().activeTab < settingsIdx) {
+                    DrawFeatureTab(S().tabs[S().activeTab]);
+                } else {
+                    DrawSettingsTab();
+                }
+                ImGui::EndChild();
                 ImGui::EndChild();
 
                 if (S().resizableWindow && !S().fullScreen) {
