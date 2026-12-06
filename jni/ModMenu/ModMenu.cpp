@@ -990,10 +990,7 @@ void DrawFrame() {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 8.f});
             ImGui::BeginChild("ModTitleBar", {0.f, barH}, ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            if (ImGui::SmallButton(S().collapsed ? "v##Col" : "^##Col")) {
-                S().collapsed = !S().collapsed;
-            }
-            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(S().config.title.c_str());
             if (!S().config.subtitle.empty()) {
                 ImGui::SameLine();
