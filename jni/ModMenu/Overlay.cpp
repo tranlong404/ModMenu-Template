@@ -479,7 +479,7 @@ bool InstallSurface(JNIEnv *e, FrameCallback drawFn, InitCallback initFn) {
 
     jclass clCls = e->FindClass("java/lang/ClassLoader");
     jmethodID loadClass = e->GetMethodID(clCls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-    jstring clsName = e->NewStringUTF("dev.libtool.rewrite.Overlay");
+    jstring clsName = e->NewStringUTF("dev.modmenu.overlay.SurfaceHost");
     jclass local = (JniOk(e, "loadClass") && loadClass)
         ? static_cast<jclass>(e->CallObjectMethod(loader, loadClass, clsName))
         : nullptr;
@@ -510,6 +510,26 @@ bool InstallSurface(JNIEnv *e, FrameCallback drawFn, InitCallback initFn) {
     if (!JniOk(e, "installMid") || !installMid) return false;
 
     jobject activity = CurrentActivity(e, threadCls);
+    if (activity) {
+        jclass actCls = e->GetObjectClass(activity);
+        jmethodID getWinMid = actCls ? e->GetMethodID(actCls, "getWindow", "()Landroid/view/Window;") : nullptr;
+        jobject win = (JniOk(e, "getWindow") && getWinMid) ? e->CallObjectMethod(activity, getWinMid) : nullptr;
+        if (JniOk(e, "winObj") && win) {
+            jclass winCls = e->GetObjectClass(win);
+            jmethodID getCbMid = winCls ? e->GetMethodID(winCls, "getCallback", "()Landroid/view/Window$Callback;") : nullptr;
+            jobject cb = (JniOk(e, "getCallback") && getCbMid) ? e->CallObjectMethod(win, getCbMid) : nullptr;
+            if (JniOk(e, "cbObj") && cb) {
+                jclass proxyCls = e->FindClass("java/lang/reflect/Proxy");
+                jmethodID isProxyMid = proxyCls ? e->GetStaticMethodID(proxyCls, "isProxyClass", "(Ljava/lang/Class;)Z") : nullptr;
+                jclass cbCls = e->GetObjectClass(cb);
+                if (JniOk(e, "isProxy") && isProxyMid && cbCls &&
+                    e->CallStaticBooleanMethod(proxyCls, isProxyMid, cbCls) == JNI_TRUE) {
+                    LOGI("ModOverlay: external Window.Callback proxy already attached; falling back to EGL hook");
+                    return false;
+                }
+            }
+        }
+    }
     gSurfaceActive.store(true, std::memory_order_release);
     e->CallStaticVoidMethod(local, installMid, app, activity);
     if (!JniOk(e, "Overlay.install")) {
