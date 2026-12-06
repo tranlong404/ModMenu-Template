@@ -3,9 +3,13 @@
 #include "Keyboard.h"
 #include "MemoryHelper.h"
 #include "Overlay.h"
+#include "Includes/FloatingIcon.h"
 #include "Includes/Logger.h"
 #include "json/json.hpp"
 #include "imgui/imgui.h"
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
 
 #include <algorithm>
 #include <array>
@@ -243,6 +247,29 @@ void DrawToasts(ImVec2 screen) {
     }
 }
 
+GLuint GetFloatingIconTexture() {
+    static GLuint sTex = 0;
+    static EGLContext sCtx = EGL_NO_CONTEXT;
+    EGLContext cur = eglGetCurrentContext();
+    if (cur == EGL_NO_CONTEXT) return 0;
+    if (sTex != 0 && sCtx == cur && glIsTexture(sTex)) return sTex;
+
+    sTex = 0;
+    sCtx = cur;
+    glGenTextures(1, &sTex);
+    if (sTex == 0) return 0;
+    glBindTexture(GL_TEXTURE_2D, sTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kFloatingIconWidth, kFloatingIconHeight, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, kFloatingIconRgba);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return sTex;
+}
+
 void DrawFloatingPill(ImVec2 screen) {
     if (!S().showToggler) return;
     static ImVec2 pillPos{16.f, 44.f};
@@ -254,15 +281,9 @@ void DrawFloatingPill(ImVec2 screen) {
 
     const bool open = ModOverlay::Flags().menuOpen.load(std::memory_order_acquire);
     const int activeCount = CountActiveFeatures();
-    char label[64];
-    if (activeCount > 0)
-        std::snprintf(label, sizeof(label), "%s · %d · %s", S().config.pillText.c_str(), activeCount, open ? "Hide" : "Open");
-    else
-        std::snprintf(label, sizeof(label), "%s · %s", S().config.pillText.c_str(), open ? "Hide" : "Open");
-
-    const ImVec2 txtSz = ImGui::CalcTextSize(label);
-    const float dotSpace = 14.f;
-    const ImVec2 pillSz{txtSz.x + dotSpace + 28.f, std::max(34.f, txtSz.y + 14.f)};
+    const float factor = kScaleFactors[std::clamp(S().selectedScale, 0, static_cast<int>(kScaleFactors.size()) - 1)];
+    const float iconDim = std::clamp(54.f * factor, 44.f, 76.f);
+    const ImVec2 pillSz{iconDim, iconDim};
 
     pillPos.x = std::clamp(pillPos.x, 4.f, std::max(4.f, screen.x - pillSz.x - 4.f));
     pillPos.y = std::clamp(pillPos.y, 4.f, std::max(4.f, screen.y - pillSz.y - 4.f));
@@ -270,11 +291,9 @@ void DrawFloatingPill(ImVec2 screen) {
     ImGui::SetNextWindowPos(pillPos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(pillSz, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, pillSz.y * 0.5f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, S().transparentToggler ? 0.f : 1.f);
-    ImVec4 bg = WorkspaceUI::Colors().childBg;
-    bg.w = S().transparentToggler ? 0.0f : (S().reduceTransparency ? 0.98f : 0.88f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, iconDim * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.f, 0.f, 0.f, 0.f));
 
     if (ImGui::Begin("##ModMenuPill", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar |
@@ -301,12 +320,32 @@ void DrawFloatingPill(ImVec2 screen) {
         }
         if (!S().transparentToggler) {
             auto *dl = ImGui::GetWindowDrawList();
-            ImVec2 wp = ImGui::GetWindowPos();
-            ImVec4 dotCol = activeCount > 0 ? WorkspaceUI::Colors().ok
-                : (S().gameReady.load() ? WorkspaceUI::Colors().brand : WorkspaceUI::Colors().warn);
-            dl->AddCircleFilled({wp.x + 15.f, wp.y + pillSz.y * 0.5f}, 4.5f, ImGui::GetColorU32(dotCol));
-            dl->AddText({wp.x + 15.f + dotSpace, wp.y + (pillSz.y - txtSz.y) * 0.5f},
-                        ImGui::GetColorU32(ImGuiCol_Text), label);
+            const ImVec2 wp = ImGui::GetWindowPos();
+            const ImVec2 wpMax{wp.x + iconDim, wp.y + iconDim};
+            const float radius = iconDim * 0.5f;
+            const GLuint tex = GetFloatingIconTexture();
+            if (tex != 0) {
+                dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<intptr_t>(tex)),
+                                    {wp.x + 1.5f, wp.y + 1.5f}, {wpMax.x - 1.5f, wpMax.y - 1.5f},
+                                    {0.f, 0.f}, {1.f, 1.f}, IM_COL32_WHITE, radius - 1.5f);
+            } else {
+                dl->AddCircleFilled({wp.x + radius, wp.y + radius}, radius - 1.5f,
+                                    ImGui::GetColorU32(WorkspaceUI::Colors().childBg));
+            }
+            const ImVec4 ringCol = open ? WorkspaceUI::Colors().brand
+                : (activeCount > 0 ? WorkspaceUI::Colors().ok : WorkspaceUI::Colors().border);
+            dl->AddCircle({wp.x + radius, wp.y + radius}, radius - 1.5f,
+                          ImGui::GetColorU32(ringCol), 32, open ? 2.4f : 1.6f);
+
+            if (activeCount > 0) {
+                char badge[12];
+                std::snprintf(badge, sizeof(badge), "%d", activeCount);
+                const ImVec2 bTxt = ImGui::CalcTextSize(badge);
+                const float br = std::max(8.5f, std::max(bTxt.x, bTxt.y) * 0.5f + 3.f);
+                const ImVec2 bc{wpMax.x - br, wp.y + br};
+                dl->AddCircleFilled(bc, br, ImGui::GetColorU32(WorkspaceUI::Colors().ok), 20);
+                dl->AddText({bc.x - bTxt.x * 0.5f, bc.y - bTxt.y * 0.5f}, IM_COL32(10, 18, 12, 255), badge);
+            }
         }
     }
     ImGui::End();
