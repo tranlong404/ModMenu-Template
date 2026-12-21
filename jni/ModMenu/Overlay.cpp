@@ -1,6 +1,7 @@
 // jni/ModMenu/Overlay.cpp
 #include "Overlay.h"
 #include "Keyboard.h"
+#include "LiquidGlass.h"
 #include "Dobby/include/dobby.h"
 #include "Includes/Logger.h"
 #include "Includes/Roboto-Regular.h"
@@ -39,6 +40,7 @@ RuntimeFlags &Flags() {
 namespace {
 
 std::atomic<bool> gSurfaceActive{false};
+std::atomic<bool> gInputOnlyActive{false};
 std::atomic<bool> gCaptureAll{false};
 std::mutex gRenderMutex, gHitMutex, gInputMutex;
 
@@ -53,6 +55,8 @@ bool gMenuReady = false;
 bool gNeedClear = true;
 int gWidth = 0;
 int gHeight = 0;
+int gLastNotifiedW = 0;
+int gLastNotifiedH = 0;
 std::chrono::steady_clock::time_point gPrevFrame;
 
 struct Rect { float x, y, w, h; };
@@ -186,21 +190,28 @@ void DrawImGuiFrame(int width, int height) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplAndroid_NewFrame(width, height);
     ImGui::NewFrame();
-    if (gSurfaceActive.load(std::memory_order_acquire))
+    if (gSurfaceActive.load(std::memory_order_acquire) ||
+        gInputOnlyActive.load(std::memory_order_acquire))
         UpdatePointerGestures();
+    const bool liveBackdrop = !gNeedClear;
+    ModGlass::BeginFrame(width, height, liveBackdrop);
     if (gDrawFn) gDrawFn();
     ImGui::Render();
     if (gNeedClear) {
         glViewport(0, 0, width, height);
         glClearColor(0.f, 0.f, 0.f, 0.f);
         glClear(GL_COLOR_BUFFER_BIT);
+    } else if (ModGlass::HasRequests()) {
+        ModGlass::PrepareBackdrop(width, height);
     }
     if (ImGui::GetDrawData())
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    ModGlass::EndFrame();
 }
 
 void NativeCreate(JNIEnv *, jclass) {
     std::lock_guard<std::mutex> lock(gRenderMutex);
+    ModGlass::Shutdown();
     if (ImGui::GetCurrentContext()) {
         ImGui_ImplOpenGL3_Shutdown();
         gBackendReady = ImGui_ImplOpenGL3_Init("#version 300 es");
@@ -250,25 +261,7 @@ jboolean NativeHit(JNIEnv *, jclass, jfloat x, jfloat y) {
     return JNI_FALSE;
 }
 
-void NativeFrame(JNIEnv *, jclass, jint width, jint height, jint editorTop) {
-    std::lock_guard<std::mutex> lock(gRenderMutex);
-    if (!gBackendReady || width <= 0 || height <= 0) return;
-    glViewport(0, 0, width, height);
-    glClearColor(0.f, 0.f, 0.f, 0.f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    auto now = std::chrono::steady_clock::now();
-    gWidth = width;
-    gHeight = height;
-    if (!gMenuReady) {
-        SetupImGuiContext();
-        gMenuReady = ImGui::GetCurrentContext() != nullptr;
-        if (!gMenuReady) return;
-    }
-    auto &io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
-    io.DeltaTime = std::clamp(std::chrono::duration<float>(now - gPrevFrame).count(), 0.001f, 0.1f);
-    gPrevFrame = now;
-
+void DrainPendingInputs(ImGuiIO &io) {
     std::deque<InputEvent> events;
     {
         std::lock_guard<std::mutex> inLock(gInputMutex);
@@ -334,7 +327,40 @@ void NativeFrame(JNIEnv *, jclass, jint width, jint height, jint editorTop) {
             }
         }
     }
+}
 
+void PublishHitRects() {
+    gCaptureAll.store(!Flags().passthrough.load() && Flags().menuOpen.load(), std::memory_order_release);
+    gFrameRects.clear();
+    if (auto *ctx = ImGui::GetCurrentContext()) {
+        for (auto *win : ctx->Windows) {
+            if (!win->WasActive || win->Hidden || (win->Flags & ImGuiWindowFlags_NoMouseInputs)) continue;
+            gFrameRects.push_back({win->Pos.x, win->Pos.y, win->Size.x, win->Size.y});
+        }
+    }
+    { std::lock_guard<std::mutex> h(gHitMutex); gPublishedRects = gFrameRects; }
+}
+
+void NativeFrame(JNIEnv *, jclass, jint width, jint height, jint editorTop) {
+    std::lock_guard<std::mutex> lock(gRenderMutex);
+    if (!gBackendReady || width <= 0 || height <= 0) return;
+    glViewport(0, 0, width, height);
+    glClearColor(0.f, 0.f, 0.f, 0.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    auto now = std::chrono::steady_clock::now();
+    gWidth = width;
+    gHeight = height;
+    if (!gMenuReady) {
+        SetupImGuiContext();
+        gMenuReady = ImGui::GetCurrentContext() != nullptr;
+        if (!gMenuReady) return;
+    }
+    auto &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+    io.DeltaTime = std::clamp(std::chrono::duration<float>(now - gPrevFrame).count(), 0.001f, 0.1f);
+    gPrevFrame = now;
+
+    DrainPendingInputs(io);
     DrawImGuiFrame(width, height);
 
     if (editorTop >= 0 && editorTop < height) {
@@ -349,18 +375,95 @@ void NativeFrame(JNIEnv *, jclass, jint width, jint height, jint editorTop) {
         if (!wasScissored) glDisable(GL_SCISSOR_TEST);
     }
 
-    gCaptureAll.store(!Flags().passthrough.load() && Flags().menuOpen.load(), std::memory_order_release);
-    gFrameRects.clear();
-    if (auto *ctx = ImGui::GetCurrentContext()) {
-        for (auto *win : ctx->Windows) {
-            if (!win->WasActive || win->Hidden || (win->Flags & ImGuiWindowFlags_NoMouseInputs)) continue;
-            gFrameRects.push_back({win->Pos.x, win->Pos.y, win->Size.x, win->Size.y});
-        }
-    }
-    { std::lock_guard<std::mutex> h(gHitMutex); gPublishedRects = gFrameRects; }
+    PublishHitRects();
 
     int fps = std::clamp(Flags().maxFps.load(), 15, 120);
     std::this_thread::sleep_until(now + std::chrono::microseconds(1000000 / fps));
+}
+
+void NotifyFramebufferSize(int w, int h) {
+    if (!gOverlayClass || w <= 0 || h <= 0) return;
+    if (w == gLastNotifiedW && h == gLastNotifiedH) return;
+    ScopedEnv env;
+    if (!env.ok()) return;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "updateFramebufferSize", "(II)V");
+    if (!JniOk(e, "updateFramebufferSize") || !mid) return;
+    e->CallStaticVoidMethod(gOverlayClass, mid, static_cast<jint>(w), static_cast<jint>(h));
+    if (JniOk(e, "callUpdateFramebufferSize")) {
+        gLastNotifiedW = w;
+        gLastNotifiedH = h;
+    }
+}
+
+void InstallInputOnlySurface() {
+    ScopedEnv env;
+    if (!env.ok()) return;
+    JNIEnv *e = env.e;
+    if (e->PushLocalFrame(128) < 0) {
+        JniOk(e, "inputPushLocalFrame");
+        return;
+    }
+    struct Frame { JNIEnv *env; ~Frame() { env->PopLocalFrame(nullptr); } } pop{e};
+
+    jclass threadCls = e->FindClass("android/app/ActivityThread");
+    if (!JniOk(e, "inputActivityThread") || !threadCls) return;
+    jmethodID curAppMid = e->GetStaticMethodID(threadCls, "currentApplication", "()Landroid/app/Application;");
+    jobject app = (JniOk(e, "inputCurAppMid") && curAppMid) ? e->CallStaticObjectMethod(threadCls, curAppMid) : nullptr;
+    if (!JniOk(e, "inputApp") || !app) return;
+
+    jclass local = gOverlayClass;
+    if (!local) {
+        jclass ctxCls = e->FindClass("android/content/Context");
+        jmethodID getLoader = e->GetMethodID(ctxCls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+        jobject parent = (JniOk(e, "inputGetLoader") && getLoader) ? e->CallObjectMethod(app, getLoader) : nullptr;
+        if (!JniOk(e, "inputParentLoader") || !parent) return;
+
+        jclass dexCls = e->FindClass("dalvik/system/InMemoryDexClassLoader");
+        jmethodID dexCtor = e->GetMethodID(dexCls, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+        jobject buf = e->NewDirectByteBuffer(const_cast<unsigned char *>(kOverlayDex), sizeof(kOverlayDex));
+        jobject loader = (JniOk(e, "inputDexBuf") && dexCtor && buf) ? e->NewObject(dexCls, dexCtor, buf, parent) : nullptr;
+        if (!JniOk(e, "inputDexLoader") || !loader) return;
+
+        jclass clCls = e->FindClass("java/lang/ClassLoader");
+        jmethodID loadClass = e->GetMethodID(clCls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+        jstring clsName = e->NewStringUTF("dev.modmenu.overlay.SurfaceHost");
+        local = (JniOk(e, "inputLoadClass") && loadClass)
+            ? static_cast<jclass>(e->CallObjectMethod(loader, loadClass, clsName))
+            : nullptr;
+        if (!JniOk(e, "inputOverlayClass") || !local) return;
+
+        JNINativeMethod methods[] = {
+            {const_cast<char *>("nativeCreate"), const_cast<char *>("()V"), reinterpret_cast<void *>(NativeCreate)},
+            {const_cast<char *>("nativeFrame"), const_cast<char *>("(III)V"), reinterpret_cast<void *>(NativeFrame)},
+            {const_cast<char *>("nativeTouch"), const_cast<char *>("(IFF)V"), reinterpret_cast<void *>(NativeTouch)},
+            {const_cast<char *>("nativeHit"), const_cast<char *>("(FF)Z"), reinterpret_cast<void *>(NativeHit)},
+            {const_cast<char *>("nativeMotion"), const_cast<char *>("(IIFFIFF)V"), reinterpret_cast<void *>(NativeMotion)},
+            {const_cast<char *>("nativeText"), const_cast<char *>("(J[BI)V"), reinterpret_cast<void *>(NativeText)},
+            {const_cast<char *>("nativeMenuOpen"), const_cast<char *>("()Z"), reinterpret_cast<void *>(NativeMenuOpen)},
+        };
+        if (e->RegisterNatives(local, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK || !JniOk(e, "inputRegisterNatives"))
+            return;
+        gOverlayClass = static_cast<jclass>(e->NewGlobalRef(local));
+        if (!gOverlayClass) return;
+    }
+
+    if (jmethodID initStorage = e->GetStaticMethodID(local, "initializeStorage", "(Landroid/app/Application;)V");
+        JniOk(e, "inputInitStorage") && initStorage) {
+        e->CallStaticVoidMethod(local, initStorage, app);
+        JniOk(e, "inputCallInitStorage");
+    }
+
+    jmethodID installMid = e->GetStaticMethodID(local, "install", "(Landroid/app/Application;Landroid/app/Activity;Z)V");
+    if (!JniOk(e, "inputInstallMid") || !installMid) return;
+    jobject activity = CurrentActivity(e, threadCls);
+    gInputOnlyActive.store(true, std::memory_order_release);
+    e->CallStaticVoidMethod(local, installMid, app, activity, JNI_FALSE);
+    if (!JniOk(e, "inputInstallCall")) {
+        gInputOnlyActive.store(false, std::memory_order_release);
+        return;
+    }
+    LOGI("ModOverlay: InputOnlyView requested for EGL hook mode");
 }
 
 EGLBoolean HookedSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
@@ -368,10 +471,24 @@ EGLBoolean HookedSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     eglQuerySurface(dpy, surf, EGL_WIDTH, &w);
     eglQuerySurface(dpy, surf, EGL_HEIGHT, &h);
     if (w > 0 && h > 0) {
-        gWidth = w;
-        gHeight = h;
-        SetupImGuiContext();
-        DrawImGuiFrame(w, h);
+        {
+            std::lock_guard<std::mutex> lock(gRenderMutex);
+            gWidth = w;
+            gHeight = h;
+            SetupImGuiContext();
+            if (auto *ctx = ImGui::GetCurrentContext()) {
+                auto now = std::chrono::steady_clock::now();
+                if (gPrevFrame.time_since_epoch().count() == 0) gPrevFrame = now;
+                auto &io = ctx->IO;
+                io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
+                io.DeltaTime = std::clamp(std::chrono::duration<float>(now - gPrevFrame).count(), 0.001f, 0.1f);
+                gPrevFrame = now;
+                DrainPendingInputs(io);
+                DrawImGuiFrame(w, h);
+                PublishHitRects();
+            }
+        }
+        NotifyFramebufferSize(w, h);
     }
     return gOrigSwapBuffers(dpy, surf);
 }
@@ -554,7 +671,116 @@ void InstallEglHook(FrameCallback drawFn, InitCallback initFn) {
     }
     if (DobbyHook(sym, reinterpret_cast<void *>(HookedSwapBuffers), reinterpret_cast<void **>(&gOrigSwapBuffers)) == 0) {
         LOGI("ModOverlay: EGL swapbuffers hook installed");
+        InstallInputOnlySurface();
     }
+}
+
+bool DispatchActivityTouch(float x, float y, float endX, float endY, int durationMs, int moveCount) {
+    if (!gOverlayClass) return false;
+    ScopedEnv env;
+    if (!env.ok()) return false;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "dispatchGameTouch", "(FFFFII)Z");
+    if (!JniOk(e, "dispatchGameTouch") || !mid) return false;
+    jboolean ok = e->CallStaticBooleanMethod(gOverlayClass, mid, x, y, endX, endY, durationMs, moveCount);
+    return JniOk(e, "callDispatchGameTouch") && ok == JNI_TRUE;
+}
+
+bool DispatchActivityKey(int keyCode) {
+    if (!gOverlayClass) return false;
+    ScopedEnv env;
+    if (!env.ok()) return false;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "dispatchGameKey", "(I)Z");
+    if (!JniOk(e, "dispatchGameKey") || !mid) return false;
+    jboolean ok = e->CallStaticBooleanMethod(gOverlayClass, mid, static_cast<jint>(keyCode));
+    return JniOk(e, "callDispatchGameKey") && ok == JNI_TRUE;
+}
+
+bool DispatchPointerEvent(int pointerId, int actionKind, float x, float y) {
+    if (!gOverlayClass) return false;
+    ScopedEnv env;
+    if (!env.ok()) return false;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "dispatchPointerEvent", "(IIFF)Z");
+    if (!JniOk(e, "dispatchPointerEvent") || !mid) return false;
+    jboolean ok = e->CallStaticBooleanMethod(
+        gOverlayClass, mid, static_cast<jint>(pointerId), static_cast<jint>(actionKind),
+        static_cast<jfloat>(x), static_cast<jfloat>(y));
+    return JniOk(e, "callDispatchPointerEvent") && ok == JNI_TRUE;
+}
+
+bool SampleActivityPixels(const std::vector<std::pair<float, float>> &pts,
+                          std::vector<uint32_t> &outArgb, int &outW, int &outH, uint32_t &outFrameHash) {
+    outArgb.clear();
+    if (!gOverlayClass) return false;
+    ScopedEnv env;
+    if (!env.ok()) return false;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "sampleGamePixels", "([F)[I");
+    if (!JniOk(e, "sampleGamePixels") || !mid) return false;
+    const jsize coordLen = static_cast<jsize>(pts.size() * 2);
+    jfloatArray coordArr = e->NewFloatArray(coordLen);
+    if (!JniOk(e, "sampleGamePixelsAlloc") || !coordArr) return false;
+    if (coordLen > 0) {
+        std::vector<jfloat> buf(static_cast<size_t>(coordLen));
+        for (size_t i = 0; i < pts.size(); ++i) {
+            buf[i * 2] = pts[i].first;
+            buf[i * 2 + 1] = pts[i].second;
+        }
+        e->SetFloatArrayRegion(coordArr, 0, coordLen, buf.data());
+    }
+    auto res = static_cast<jintArray>(e->CallStaticObjectMethod(gOverlayClass, mid, coordArr));
+    e->DeleteLocalRef(coordArr);
+    if (!JniOk(e, "callSampleGamePixels") || !res) {
+        if (res) e->DeleteLocalRef(res);
+        return false;
+    }
+    const jsize n = e->GetArrayLength(res);
+    bool ok = false;
+    if (n >= 3) {
+        std::vector<jint> tmp(static_cast<size_t>(n));
+        e->GetIntArrayRegion(res, 0, n, tmp.data());
+        if (JniOk(e, "sampleGamePixelsRead")) {
+            outW = static_cast<int>(tmp[0]);
+            outH = static_cast<int>(tmp[1]);
+            outFrameHash = static_cast<uint32_t>(tmp[2]);
+            outArgb.resize(static_cast<size_t>(n - 3));
+            for (jsize i = 3; i < n; ++i)
+                outArgb[static_cast<size_t>(i - 3)] = static_cast<uint32_t>(tmp[i]);
+            ok = true;
+        }
+    }
+    e->DeleteLocalRef(res);
+    return ok;
+}
+
+bool GetActivityViewBounds(int &x, int &y, int &w, int &h) {
+    if (!gOverlayClass) return false;
+    ScopedEnv env;
+    if (!env.ok()) return false;
+    JNIEnv *e = env.e;
+    jmethodID mid = e->GetStaticMethodID(gOverlayClass, "getGameViewBounds", "()[I");
+    if (!JniOk(e, "getGameViewBounds") || !mid) return false;
+    auto res = static_cast<jintArray>(e->CallStaticObjectMethod(gOverlayClass, mid));
+    if (!JniOk(e, "callGetGameViewBounds") || !res) {
+        if (res) e->DeleteLocalRef(res);
+        return false;
+    }
+    bool ok = false;
+    if (e->GetArrayLength(res) >= 4) {
+        jint tmp[4]{};
+        e->GetIntArrayRegion(res, 0, 4, tmp);
+        if (JniOk(e, "getGameViewBoundsRead")) {
+            x = static_cast<int>(tmp[0]);
+            y = static_cast<int>(tmp[1]);
+            w = static_cast<int>(tmp[2]);
+            h = static_cast<int>(tmp[3]);
+            ok = (w > 0 && h > 0);
+        }
+    }
+    e->DeleteLocalRef(res);
+    return ok;
 }
 
 bool ShowTextInput(uint64_t request, const std::string &initial, bool multiline, bool secret) {

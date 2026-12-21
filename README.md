@@ -66,3 +66,9 @@ void RegisterFeatures() {
 - Native Android keyboard input + Touch Passthrough + Mouse wheel & drag-scroll
 - Automatic JSON config save/load (`<app>/files/modmenu/modmenu_config.json`) & **Reset All** (auto-restores all KittyMemory patches!)
 - Always-visible `ModMenu::OnOverlayDraw` for ESP/crosshairs even while the menu is minimized
+- Dedicated **Bot** tab (`ModBot::RegisterTab("Bot")`) with Interrupt->Loop priority FSM, interactive **Pick Tap / Pick End / Pick Check + RGB** crosshair, 120ms-cached `PixelCopy` color triggers & stuck-screen hash watchdog, draggable floating `Bot HUD` pill, and async `ModBot::EnqueueTap` / `EnqueueSwipe` / `EnqueuePointer` (up to 10 simultaneous fingers) / `EnqueueKey` / `GetCachedPixel` / `RegisterCallback` APIs
+
+### Rebuilding the Java Overlay DEX (when editing `jni/overlay-java`)
+```powershell
+python tools/build_overlay.py --sdk "D:\LibTool\android-sdk-local"
+```

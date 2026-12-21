@@ -4,8 +4,8 @@
 
 // Presentation only. These helpers never attach to IL2CPP or schedule runtime work.
 namespace WorkspaceUI {
-enum class Icon { Tools, Script, Menu, Explorer, Patches, Trace, Strings, Dumper, AI, Settings, Network, Backup };
-enum class Theme { AppleDark = 0, AppleLight = 1, Blue = 2, Purple = 3, Dark = 4, Light = 5, Classic = 6 };
+enum class Icon { Tools, Script, Bot, Menu, Explorer, Patches, Trace, Strings, Dumper, AI, Settings, Network, Backup };
+enum class Theme { AppleDark = 0, AppleLight = 1, Blue = 2, Purple = 3, Dark = 4, Light = 5, Classic = 6, PZLight = 7 };
 enum class ChipTone { Neutral = 0, Ok = 1, Warn = 2, Danger = 3 };
 
 struct ThemeColors {
@@ -31,7 +31,14 @@ struct ThemeColors {
     ImVec4 segmentedThumb;
 };
 
+inline constexpr int kAccentCount = 20;
+
 void SetAccessibility(bool increaseContrast, bool reduceTransparency);
+void SetAccentOverride(int accentIndex);
+void SetGlassMode(bool enabled);
+bool IsLightTheme(int themeIndex);
+const char *AccentName(int index);
+ImVec4 AccentColor(int index);
 void ApplyTheme(int themeIndex = 0);
 const ThemeColors &Colors();
 void PushProminentButton();
@@ -51,6 +58,7 @@ void EndCard();
 bool BeginNavTab(const char *label, Icon icon, ImGuiTabItemFlags flags = 0);
 void UpdateNavInk(const char *tabBarId);
 bool SideNavItem(const char *id, const char *label, Icon icon, bool active);
+bool DockNavItem(const char *id, const char *label, Icon icon, bool active);
 
 bool ToggleSwitch(const char *id, const char *label, bool *v, bool disabled = false);
 bool ToggleChip(const char *label, bool *v, bool locked = false);

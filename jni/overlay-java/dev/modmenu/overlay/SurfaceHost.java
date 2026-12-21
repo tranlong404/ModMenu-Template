@@ -70,6 +70,7 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
     private Window.Callback baseCallback;
     private Window.Callback proxyCallback;
     private OverlayView surface;
+    private View inputView;
     private boolean captured;
     private boolean twoFingerScroll;
     private int pointerId = -1;
@@ -88,6 +89,27 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
     private static volatile boolean loggedAttach = false;
     private static volatile boolean loggedSurface = false;
     private static volatile boolean loggedFirstFrame = false;
+    private static volatile int sLastViewX = 0;
+    private static volatile int sLastViewY = 0;
+    private static volatile int sLastViewW = 0;
+    private static volatile int sLastViewH = 0;
+
+    private static final class PointerSlot {
+        boolean active;
+        float x;
+        float y;
+    }
+    private static final PointerSlot[] sPointerSlots = new PointerSlot[10];
+    static {
+        for (int i = 0; i < sPointerSlots.length; ++i) sPointerSlots[i] = new PointerSlot();
+    }
+    private static long sMultiDownTime = 0L;
+    private static final Object sPixelCacheLock = new Object();
+    private static Bitmap sPixelCacheBitmap = null;
+    private static long sPixelCacheTimeMs = 0L;
+    private static int sPixelCacheX = 0, sPixelCacheY = 0, sPixelCacheW = 0, sPixelCacheH = 0;
+    private static int sPixelCacheHash = 0;
+
     private static Method sHostStepMethod = null;
     private static boolean sHostStepLookedUp = false;
 
@@ -277,6 +299,10 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
             return;
         }
         ScreenFrame frame = new ScreenFrame(source, gameSurface != null ? "game_surface" : "activity_window");
+        sLastViewX = frame.x;
+        sLastViewY = frame.y;
+        sLastViewW = frame.width;
+        sLastViewH = frame.height;
         PixelCopy.OnPixelCopyFinishedListener onCopy = status -> {
             if (status == PixelCopy.SUCCESS) result.complete(frame);
             else {
@@ -307,6 +333,315 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
                 largest = findGameSurface(group.getChildAt(i), largest);
         }
         return largest;
+    }
+
+    public static boolean dispatchGameKey(int keyCode) {
+        if (keyCode <= 0) return false;
+        return MAIN.post(() -> {
+            Activity owner = instance == null ? null : instance.resumed.get();
+            if (owner == null || owner.isFinishing() || owner.isDestroyed()) return;
+            try {
+                long downTime = SystemClock.uptimeMillis();
+                KeyEvent down = new KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, keyCode, 0);
+                owner.dispatchKeyEvent(down);
+                final WeakReference<Activity> weakOwner = new WeakReference<>(owner);
+                MAIN.postDelayed(() -> {
+                    Activity a = weakOwner.get();
+                    if (a == null || a.isFinishing() || a.isDestroyed()) return;
+                    try {
+                        long upTime = SystemClock.uptimeMillis();
+                        KeyEvent up = new KeyEvent(downTime, upTime, KeyEvent.ACTION_UP, keyCode, 0);
+                        a.dispatchKeyEvent(up);
+                    } catch (Throwable ignored) {}
+                }, 35L);
+            } catch (Throwable error) {
+                Log.w(TAG, "Game key dispatch failed", error);
+            }
+        });
+    }
+
+    public static boolean dispatchPointerEvent(int pointerId, int actionKind, float screenX, float screenY) {
+        if (actionKind != 3 && (pointerId < 0 || pointerId >= sPointerSlots.length)) return false;
+        return MAIN.post(() -> {
+            Activity owner = instance == null ? null : instance.resumed.get();
+            if (owner == null || owner.isFinishing() || owner.isDestroyed()) {
+                for (PointerSlot s : sPointerSlots) s.active = false;
+                return;
+            }
+            View decor = owner.getWindow().getDecorView();
+            int[] origin = new int[2];
+            decor.getLocationOnScreen(origin);
+            int dw = Math.max(1, decor.getWidth());
+            int dh = Math.max(1, decor.getHeight());
+            if (sLastViewW <= 0) {
+                sLastViewX = origin[0];
+                sLastViewY = origin[1];
+                sLastViewW = dw;
+                sLastViewH = dh;
+            }
+            if (actionKind == 3) {
+                int count = 0;
+                for (PointerSlot s : sPointerSlots) if (s.active) ++count;
+                if (count > 0) {
+                    MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
+                    MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+                    int k = 0;
+                    for (int i = 0; i < sPointerSlots.length; ++i) {
+                        if (!sPointerSlots[i].active) continue;
+                        props[k] = new MotionEvent.PointerProperties();
+                        props[k].id = i;
+                        props[k].toolType = MotionEvent.TOOL_TYPE_FINGER;
+                        coords[k] = new MotionEvent.PointerCoords();
+                        coords[k].x = sPointerSlots[i].x - origin[0];
+                        coords[k].y = sPointerSlots[i].y - origin[1];
+                        coords[k].pressure = 0f;
+                        coords[k].size = 1f;
+                        ++k;
+                    }
+                    MotionEvent ev = MotionEvent.obtain(
+                        sMultiDownTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL,
+                        count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                    try { owner.dispatchTouchEvent(ev); }
+                    catch (Throwable ignored) {}
+                    finally { ev.recycle(); }
+                }
+                for (PointerSlot s : sPointerSlots) s.active = false;
+                return;
+            }
+
+            float absX = (screenX >= 0f && screenX <= 1f && screenY >= 0f && screenY <= 1f)
+                ? (origin[0] + screenX * dw) : screenX;
+            float absY = (screenX >= 0f && screenX <= 1f && screenY >= 0f && screenY <= 1f)
+                ? (origin[1] + screenY * dh) : screenY;
+            absX = Math.max(origin[0], Math.min(origin[0] + dw - 1f, absX));
+            absY = Math.max(origin[1], Math.min(origin[1] + dh - 1f, absY));
+
+            int prevActive = 0;
+            for (PointerSlot s : sPointerSlots) if (s.active) ++prevActive;
+            PointerSlot slot = sPointerSlots[pointerId];
+            if (actionKind == 0) {
+                if (prevActive == 0) sMultiDownTime = SystemClock.uptimeMillis();
+                slot.active = true;
+                slot.x = absX;
+                slot.y = absY;
+            } else if (actionKind == 1) {
+                if (!slot.active) return;
+                slot.x = absX;
+                slot.y = absY;
+            } else if (actionKind == 2) {
+                if (!slot.active) return;
+                slot.x = absX;
+                slot.y = absY;
+            } else {
+                return;
+            }
+
+            int count = 0;
+            int targetIdx = -1;
+            for (int i = 0; i < sPointerSlots.length; ++i) {
+                if (!sPointerSlots[i].active) continue;
+                if (i == pointerId) targetIdx = count;
+                ++count;
+            }
+            if (count <= 0 || targetIdx < 0) return;
+
+            int evAction;
+            if (actionKind == 0) {
+                evAction = (count == 1)
+                    ? MotionEvent.ACTION_DOWN
+                    : (MotionEvent.ACTION_POINTER_DOWN | (targetIdx << MotionEvent.ACTION_POINTER_INDEX_SHIFT));
+            } else if (actionKind == 2) {
+                evAction = (count == 1)
+                    ? MotionEvent.ACTION_UP
+                    : (MotionEvent.ACTION_POINTER_UP | (targetIdx << MotionEvent.ACTION_POINTER_INDEX_SHIFT));
+            } else {
+                evAction = MotionEvent.ACTION_MOVE;
+            }
+
+            MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[count];
+            MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[count];
+            int k = 0;
+            for (int i = 0; i < sPointerSlots.length; ++i) {
+                if (!sPointerSlots[i].active) continue;
+                props[k] = new MotionEvent.PointerProperties();
+                props[k].id = i;
+                props[k].toolType = MotionEvent.TOOL_TYPE_FINGER;
+                coords[k] = new MotionEvent.PointerCoords();
+                coords[k].x = sPointerSlots[i].x - origin[0];
+                coords[k].y = sPointerSlots[i].y - origin[1];
+                coords[k].pressure = (actionKind == 2 && i == pointerId) ? 0f : 1f;
+                coords[k].size = 1f;
+                ++k;
+            }
+            MotionEvent ev = MotionEvent.obtain(
+                sMultiDownTime, SystemClock.uptimeMillis(), evAction,
+                count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try {
+                owner.dispatchTouchEvent(ev);
+            } catch (Throwable error) {
+                Log.w(TAG, "Pointer touch dispatch failed", error);
+            } finally {
+                ev.recycle();
+                if (actionKind == 2) slot.active = false;
+            }
+        });
+    }
+
+    private static Bitmap copyGameBitmapScaled(int[] outBounds) {
+        CompletableFuture<Bitmap> future = new CompletableFuture<>();
+        if (!MAIN.post(() -> {
+            Activity activity = instance == null ? null : instance.resumed.get();
+            if (activity == null || activity.isFinishing() || !activity.hasWindowFocus() ||
+                (activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                future.complete(null);
+                return;
+            }
+            View decor = activity.getWindow().getDecorView();
+            SurfaceView gameSurface = findGameSurface(decor, null);
+            View source = gameSurface != null ? gameSurface : decor;
+            int vw = source.getWidth();
+            int vh = source.getHeight();
+            if (vw <= 0 || vh <= 0) {
+                future.complete(null);
+                return;
+            }
+            int[] loc = new int[2];
+            source.getLocationOnScreen(loc);
+            outBounds[0] = loc[0];
+            outBounds[1] = loc[1];
+            outBounds[2] = vw;
+            outBounds[3] = vh;
+            sLastViewX = loc[0];
+            sLastViewY = loc[1];
+            sLastViewW = vw;
+            sLastViewH = vh;
+            float scale = Math.min(1f, 640f / Math.max(vw, vh));
+            Bitmap bmp = Bitmap.createBitmap(
+                Math.max(1, Math.round(vw * scale)),
+                Math.max(1, Math.round(vh * scale)),
+                Bitmap.Config.ARGB_8888);
+            PixelCopy.OnPixelCopyFinishedListener onCopy = status -> {
+                if (status == PixelCopy.SUCCESS) future.complete(bmp);
+                else {
+                    bmp.recycle();
+                    future.complete(null);
+                }
+            };
+            try {
+                if (gameSurface != null) PixelCopy.request(gameSurface, bmp, onCopy, MAIN);
+                else PixelCopy.request(activity.getWindow(), bmp, onCopy, MAIN);
+            } catch (Throwable error) {
+                bmp.recycle();
+                future.complete(null);
+            }
+        })) {
+            return null;
+        }
+        try {
+            return future.get(1500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException error) {
+            Log.w(TAG, "sampleGamePixels capture timeout", error);
+        }
+        future.thenAccept(bmp -> { if (bmp != null && !bmp.isRecycled()) bmp.recycle(); });
+        return null;
+    }
+
+    private static int computePerceptualHash(Bitmap bmp) {
+        int bw = bmp.getWidth();
+        int bh = bmp.getHeight();
+        int h = 0x811c9dc5;
+        for (int gy = 0; gy < 8; ++gy) {
+            int py = Math.max(0, Math.min(bh - 1, (bh * (2 * gy + 1)) / 16));
+            for (int gx = 0; gx < 8; ++gx) {
+                int px = Math.max(0, Math.min(bw - 1, (bw * (2 * gx + 1)) / 16));
+                int p = bmp.getPixel(px, py);
+                int q = (((p >>> 20) & 0xF) << 8) | (((p >>> 12) & 0xF) << 4) | ((p >>> 4) & 0xF);
+                h ^= q;
+                h *= 0x01000193;
+            }
+        }
+        return h;
+    }
+
+    public static int[] sampleGamePixels(float[] coords) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null;
+        int pairCount = coords == null ? 0 : (coords.length / 2);
+        long now = SystemClock.uptimeMillis();
+        Bitmap needRefreshCheck;
+        synchronized (sPixelCacheLock) {
+            needRefreshCheck = (sPixelCacheBitmap != null && !sPixelCacheBitmap.isRecycled() &&
+                (now - sPixelCacheTimeMs) < 120L) ? sPixelCacheBitmap : null;
+        }
+        Bitmap fresh = null;
+        int[] bounds = new int[4];
+        if (needRefreshCheck == null) {
+            fresh = copyGameBitmapScaled(bounds);
+        }
+        synchronized (sPixelCacheLock) {
+            if (fresh != null) {
+                if (sPixelCacheBitmap != null && !sPixelCacheBitmap.isRecycled()) sPixelCacheBitmap.recycle();
+                sPixelCacheBitmap = fresh;
+                sPixelCacheTimeMs = SystemClock.uptimeMillis();
+                sPixelCacheX = bounds[0];
+                sPixelCacheY = bounds[1];
+                sPixelCacheW = bounds[2];
+                sPixelCacheH = bounds[3];
+                sPixelCacheHash = computePerceptualHash(fresh);
+            }
+            if (sPixelCacheBitmap == null || sPixelCacheBitmap.isRecycled()) return null;
+            int bw = sPixelCacheBitmap.getWidth();
+            int bh = sPixelCacheBitmap.getHeight();
+            int vw = Math.max(1, sPixelCacheW);
+            int vh = Math.max(1, sPixelCacheH);
+            int[] out = new int[3 + pairCount];
+            out[0] = sPixelCacheW;
+            out[1] = sPixelCacheH;
+            out[2] = sPixelCacheHash;
+            for (int i = 0; i < pairCount; ++i) {
+                float px = coords[i * 2];
+                float py = coords[i * 2 + 1];
+                int ix, iy;
+                if (px >= 0f && px <= 1f && py >= 0f && py <= 1f) {
+                    ix = Math.max(0, Math.min(bw - 1, Math.round(px * (bw - 1))));
+                    iy = Math.max(0, Math.min(bh - 1, Math.round(py * (bh - 1))));
+                } else {
+                    ix = Math.max(0, Math.min(bw - 1, Math.round((px - sPixelCacheX) * bw / (float) vw)));
+                    iy = Math.max(0, Math.min(bh - 1, Math.round((py - sPixelCacheY) * bh / (float) vh)));
+                }
+                out[3 + i] = sPixelCacheBitmap.getPixel(ix, iy);
+            }
+            return out;
+        }
+    }
+
+    public static int[] getGameViewBounds() {
+        if (sLastViewW <= 0 && Looper.myLooper() != Looper.getMainLooper()) {
+            CompletableFuture<int[]> f = new CompletableFuture<>();
+            if (MAIN.post(() -> {
+                Activity a = instance == null ? null : instance.resumed.get();
+                if (a == null || a.isFinishing()) { f.complete(null); return; }
+                View decor = a.getWindow().getDecorView();
+                SurfaceView gs = findGameSurface(decor, null);
+                View src = gs != null ? gs : decor;
+                int[] loc = new int[2];
+                src.getLocationOnScreen(loc);
+                if (src.getWidth() > 0 && src.getHeight() > 0) {
+                    sLastViewX = loc[0];
+                    sLastViewY = loc[1];
+                    sLastViewW = src.getWidth();
+                    sLastViewH = src.getHeight();
+                }
+                f.complete(new int[]{sLastViewX, sLastViewY, sLastViewW, sLastViewH});
+            })) {
+                try {
+                    int[] r = f.get(200L, TimeUnit.MILLISECONDS);
+                    if (r != null) return r;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return new int[]{sLastViewX, sLastViewY, sLastViewW, sLastViewH};
     }
 
     private static native void nativeCreate();
@@ -477,6 +812,37 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
         install(application, current, true);
     }
 
+    public static void updateFramebufferSize(int w, int h) {
+        if (instance != null && w > 0 && h > 0) {
+            instance.surfaceWidth = w;
+            instance.surfaceHeight = h;
+        }
+    }
+
+    private static Activity findResumedActivity() {
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object thread = atCls.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) return null;
+            java.lang.reflect.Field f = atCls.getDeclaredField("mActivities");
+            f.setAccessible(true);
+            Object map = f.get(thread);
+            if (!(map instanceof java.util.Map<?, ?>)) return null;
+            for (Object rec : ((java.util.Map<?, ?>) map).values()) {
+                if (rec == null) continue;
+                Class<?> rc = rec.getClass();
+                java.lang.reflect.Field pf = rc.getDeclaredField("paused");
+                pf.setAccessible(true);
+                if (pf.getBoolean(rec)) continue;
+                java.lang.reflect.Field af = rc.getDeclaredField("activity");
+                af.setAccessible(true);
+                Object act = af.get(rec);
+                if (act instanceof Activity) return (Activity) act;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public static void install(final Application application, final Activity current, final boolean render) {
         storageApp = application;
         MAIN.post(() -> {
@@ -486,16 +852,53 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
                     application.registerActivityLifecycleCallbacks(instance);
                 }
                 instance.renderOverlay = render;
-                if (current != null) instance.onActivityResumed(current);
-                else if (render) Log.i(TAG, "SurfaceView: waiting for an activity resume");
+                Activity target = current != null ? current : findResumedActivity();
+                if (target != null) {
+                    instance.onActivityResumed(target);
+                } else {
+                    if (render) Log.i(TAG, "SurfaceView: waiting for an activity resume");
+                    else Log.i(TAG, "InputOnlyView: waiting for an activity resume");
+                    final int[] tries = {0};
+                    Runnable poll = new Runnable() {
+                        @Override public void run() {
+                            if (instance == null || instance.owner.get() != null) return;
+                            Activity found = findResumedActivity();
+                            if (found != null) {
+                                instance.onActivityResumed(found);
+                            } else if (++tries[0] < 40) {
+                                MAIN.postDelayed(this, 400L);
+                            }
+                        }
+                    };
+                    MAIN.postDelayed(poll, 400L);
+                }
             } catch (Throwable error) {
                 Log.e(TAG, "SurfaceView installation failed", error);
             }
         });
     }
 
+    private View activeOverlayView() {
+        return surface != null ? surface : inputView;
+    }
+
+    private float scaleX(View v, float x) {
+        int viewW = v != null ? v.getWidth() : 0;
+        int glW = surfaceWidth;
+        if (viewW > 0 && glW > 0 && viewW != glW) return x * ((float) glW / (float) viewW);
+        return x;
+    }
+
+    private float scaleY(View v, float y) {
+        int viewH = v != null ? v.getHeight() : 0;
+        int glH = surfaceHeight;
+        if (viewH > 0 && glH > 0 && viewH != glH) return y * ((float) glH / (float) viewH);
+        return y;
+    }
+
     private boolean dispatchGenericToNative(MotionEvent event, boolean fromWindow) {
-        if (surface == null) return false;
+        View targetView = activeOverlayView();
+        if (targetView == null) return false;
         long eventTimeNs = event.getEventTime();
         int masked = event.getActionMasked();
         if (eventTimeNs != 0 && eventTimeNs == lastGenericEventNanos && masked == MotionEvent.ACTION_SCROLL) {
@@ -512,19 +915,13 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
                 int[] decorLoc = new int[2];
                 int[] surfLoc = new int[2];
                 decor.getLocationOnScreen(decorLoc);
-                surface.getLocationOnScreen(surfLoc);
+                targetView.getLocationOnScreen(surfLoc);
                 x += (decorLoc[0] - surfLoc[0]);
                 y += (decorLoc[1] - surfLoc[1]);
             }
         }
-        int viewW = surface.getWidth();
-        int viewH = surface.getHeight();
-        int glW = surfaceWidth;
-        int glH = surfaceHeight;
-        if (viewW > 0 && viewH > 0 && glW > 0 && glH > 0 && (viewW != glW || viewH != glH)) {
-            x = x * ((float) glW / (float) viewW);
-            y = y * ((float) glH / (float) viewH);
-        }
+        x = scaleX(targetView, x);
+        y = scaleY(targetView, y);
 
         float hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL, ptrIdx);
         float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL, ptrIdx);
@@ -549,6 +946,115 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
         return false;
     }
 
+    private boolean handleOverlayTouch(View v, MotionEvent event) {
+        int action = event.getActionMasked();
+        int ptrIdx = event.getActionIndex();
+        int toolType = event.getToolType(ptrIdx);
+        int buttonState = event.getButtonState();
+
+        if (action == MotionEvent.ACTION_DOWN) {
+            float sx = scaleX(v, event.getX());
+            float sy = scaleY(v, event.getY());
+            captured = nativeHit(sx, sy);
+            twoFingerScroll = false;
+            pointerId = captured ? event.getPointerId(0) : -1;
+            if (captured) {
+                if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
+                    nativeMotion(action, toolType, sx, sy, buttonState, 0f, 0f);
+                } else {
+                    nativeTouch(0, sx, sy);
+                }
+            }
+            return captured;
+        }
+        if (!captured) return false;
+
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
+            if (!twoFingerScroll) {
+                nativeTouch(1, scaleX(v, event.getX(0)), scaleY(v, event.getY(0)));
+                twoFingerScroll = true;
+            }
+            lastScrollX = scaleX(v, (event.getX(0) + event.getX(1)) * 0.5f);
+            lastScrollY = scaleY(v, (event.getY(0) + event.getY(1)) * 0.5f);
+            return true;
+        }
+
+        if (twoFingerScroll && event.getPointerCount() >= 2) {
+            float mx = scaleX(v, (event.getX(0) + event.getX(1)) * 0.5f);
+            float my = scaleY(v, (event.getY(0) + event.getY(1)) * 0.5f);
+            if (action == MotionEvent.ACTION_MOVE) {
+                float dx = (mx - lastScrollX) / 35.0f;
+                float dy = (my - lastScrollY) / 35.0f;
+                if (dx != 0f || dy != 0f) {
+                    nativeMotion(MotionEvent.ACTION_SCROLL, toolType, mx, my, 0, dx, dy);
+                    lastScrollX = mx;
+                    lastScrollY = my;
+                }
+            }
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_POINTER_UP && twoFingerScroll) {
+            if (event.getPointerCount() <= 2) {
+                twoFingerScroll = false;
+                int remainIdx = (event.getActionIndex() == 0) ? 1 : 0;
+                pointerId = event.getPointerId(remainIdx);
+            }
+            return true;
+        }
+
+        int index = event.findPointerIndex(pointerId);
+        if (action == MotionEvent.ACTION_CANCEL || index < 0) {
+            if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
+                nativeMotion(MotionEvent.ACTION_CANCEL, toolType, 0f, 0f, 0, 0f, 0f);
+            } else {
+                nativeTouch(3, 0f, 0f);
+            }
+            captured = false;
+            twoFingerScroll = false;
+            pointerId = -1;
+            return true;
+        }
+
+        float x = scaleX(v, event.getX(index));
+        float y = scaleY(v, event.getY(index));
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
+                nativeMotion(action, toolType, x, y, buttonState, 0f, 0f);
+            } else {
+                nativeTouch(2, x, y);
+            }
+        }
+        if (action == MotionEvent.ACTION_UP ||
+            (action == MotionEvent.ACTION_POINTER_UP &&
+             event.getPointerId(event.getActionIndex()) == pointerId)) {
+            if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
+                nativeMotion(MotionEvent.ACTION_UP, toolType, x, y, buttonState, 0f, 0f);
+            } else {
+                nativeTouch(1, x, y);
+            }
+            captured = false;
+            twoFingerScroll = false;
+            pointerId = -1;
+        }
+        return true;
+    }
+
+    private final class InputOnlyView extends View {
+        InputOnlyView(Context context) { super(context); }
+
+        @Override
+        public boolean onGenericMotionEvent(MotionEvent event) {
+            if (dispatchGenericToNative(event, false)) return true;
+            return super.onGenericMotionEvent(event);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            return handleOverlayTouch(this, event);
+        }
+    }
+
     private final class OverlayView extends GLSurfaceView {
         OverlayView(Context context) { super(context); }
 
@@ -562,95 +1068,7 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            int action = event.getActionMasked();
-            int ptrIdx = event.getActionIndex();
-            int toolType = event.getToolType(ptrIdx);
-            int buttonState = event.getButtonState();
-
-            if (action == MotionEvent.ACTION_DOWN) {
-                captured = nativeHit(event.getX(), event.getY());
-                twoFingerScroll = false;
-                pointerId = captured ? event.getPointerId(0) : -1;
-                if (captured) {
-                    if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
-                        nativeMotion(action, toolType, event.getX(), event.getY(),
-                                     buttonState, 0f, 0f);
-                    } else {
-                        nativeTouch(0, event.getX(), event.getY());
-                    }
-                }
-                return captured;
-            }
-            if (!captured) return false;
-
-            if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
-                if (!twoFingerScroll) {
-                    nativeTouch(1, event.getX(0), event.getY(0));
-                    twoFingerScroll = true;
-                }
-                lastScrollX = (event.getX(0) + event.getX(1)) * 0.5f;
-                lastScrollY = (event.getY(0) + event.getY(1)) * 0.5f;
-                return true;
-            }
-
-            if (twoFingerScroll && event.getPointerCount() >= 2) {
-                float mx = (event.getX(0) + event.getX(1)) * 0.5f;
-                float my = (event.getY(0) + event.getY(1)) * 0.5f;
-                if (action == MotionEvent.ACTION_MOVE) {
-                    float dx = (mx - lastScrollX) / 35.0f;
-                    float dy = (my - lastScrollY) / 35.0f;
-                    if (dx != 0f || dy != 0f) {
-                        nativeMotion(MotionEvent.ACTION_SCROLL, toolType, mx, my, 0, dx, dy);
-                        lastScrollX = mx;
-                        lastScrollY = my;
-                    }
-                }
-                return true;
-            }
-
-            if (action == MotionEvent.ACTION_POINTER_UP && twoFingerScroll) {
-                if (event.getPointerCount() <= 2) {
-                    twoFingerScroll = false;
-                    int remainIdx = (event.getActionIndex() == 0) ? 1 : 0;
-                    pointerId = event.getPointerId(remainIdx);
-                }
-                return true;
-            }
-
-            int index = event.findPointerIndex(pointerId);
-            if (action == MotionEvent.ACTION_CANCEL || index < 0) {
-                if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
-                    nativeMotion(MotionEvent.ACTION_CANCEL, toolType, 0f, 0f, 0, 0f, 0f);
-                } else {
-                    nativeTouch(3, 0f, 0f);
-                }
-                captured = false;
-                twoFingerScroll = false;
-                pointerId = -1;
-                return true;
-            }
-
-            float x = event.getX(index), y = event.getY(index);
-            if (action == MotionEvent.ACTION_MOVE) {
-                if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
-                    nativeMotion(action, toolType, x, y, buttonState, 0f, 0f);
-                } else {
-                    nativeTouch(2, x, y);
-                }
-            }
-            if (action == MotionEvent.ACTION_UP ||
-                (action == MotionEvent.ACTION_POINTER_UP &&
-                 event.getPointerId(event.getActionIndex()) == pointerId)) {
-                if (toolType == MotionEvent.TOOL_TYPE_MOUSE) {
-                    nativeMotion(MotionEvent.ACTION_UP, toolType, x, y, buttonState, 0f, 0f);
-                } else {
-                    nativeTouch(1, x, y);
-                }
-                captured = false;
-                twoFingerScroll = false;
-                pointerId = -1;
-            }
-            return true;
+            return handleOverlayTouch(this, event);
         }
     }
 
@@ -745,14 +1163,38 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
         finishEditor(false);
         surfaceWidth = 0;
         surfaceHeight = 0;
-        if (surface == null) return;
-        surface.onPause();
-        if (surface.getParent() instanceof ViewGroup)
-            ((ViewGroup) surface.getParent()).removeView(surface);
-        surface = null;
+        if (inputView != null) {
+            if (inputView.getParent() instanceof ViewGroup)
+                ((ViewGroup) inputView.getParent()).removeView(inputView);
+            inputView = null;
+        }
+        if (surface != null) {
+            surface.onPause();
+            if (surface.getParent() instanceof ViewGroup)
+                ((ViewGroup) surface.getParent()).removeView(surface);
+            surface = null;
+        }
         captured = false;
         twoFingerScroll = false;
         pointerId = -1;
+    }
+
+    private void attachInputOnly(Activity activity) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (owner.get() == activity && inputView != null) {
+            inputView.bringToFront();
+            return;
+        }
+        detach();
+        owner = new WeakReference<>(activity);
+        InputOnlyView next = new InputOnlyView(activity);
+        next.setFocusable(false);
+        next.setFocusableInTouchMode(false);
+        next.setBackgroundColor(Color.TRANSPARENT);
+        activity.addContentView(next, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        inputView = next;
+        Log.i(TAG, "InputOnlyView attached to " + activity.getClass().getName());
     }
 
     private void attach(Activity activity) {
@@ -832,6 +1274,10 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
                     height = h;
                     surfaceWidth = w;
                     surfaceHeight = h;
+                    if (sLastViewW <= 0 && w > 0 && h > 0) {
+                        sLastViewW = w;
+                        sLastViewH = h;
+                    }
                 } catch (Throwable t) {
                     Log.e(TAG, "GL callback error (onSurfaceChanged)", t);
                 }
@@ -865,6 +1311,8 @@ public final class SurfaceHost implements Application.ActivityLifecycleCallbacks
         resumed = new WeakReference<>(activity);
         if (renderOverlay) {
             try { attach(activity); } catch (Throwable error) { Log.e(TAG, "SurfaceView resume failed", error); }
+        } else {
+            try { attachInputOnly(activity); } catch (Throwable error) { Log.e(TAG, "InputOnlyView resume failed", error); }
         }
     }
 

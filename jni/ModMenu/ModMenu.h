@@ -10,13 +10,20 @@
 
 namespace ModMenu {
 
+enum class LayoutPreset : int {
+    AppleSidebar = 0,
+    FloatingDockPZ = 1,
+};
+
 struct MenuConfig {
     std::string title = "Mod Menu";
     std::string subtitle = "v1.0.0 · ARM64";
     std::string pillText = "MOD";
     std::string targetLib = "libil2cpp.so"; // Leave empty "" to run immediately without waiting for a library.
-    int defaultTheme = 0;                   // 0=AppleDark, 1=AppleLight, 2=Blue, 3=Purple, 4=Dark, 5=Light, 6=Classic
+    int defaultTheme = 0;                   // 0=AppleDark, 1=AppleLight, 2=Blue, 3=Purple, 4=Dark, 5=Light, 6=Classic, 7=PZLight
     int defaultScaleIndex = 3;              // 0=0.75x, 1=0.85x, 2=0.95x, 3=1.0x, 4=1.15x, 5=1.3x, 6=1.5x, 7=1.75x
+    int defaultLayout = 1;                  // 0=AppleSidebar, 1=FloatingDockPZ
+    bool liquidGlass = true;
     bool startOpen = true;
 };
 
@@ -71,6 +78,9 @@ const MenuConfig &GetConfig();
 
 // Create or append to a named navigation tab.
 TabBuilder Tab(const std::string &title, WorkspaceUI::Icon icon = WorkspaceUI::Icon::Tools);
+
+// Create a custom-rendered navigation tab (e.g. for dedicated engines like the Bot tab).
+void CustomTab(const std::string &title, WorkspaceUI::Icon icon, std::function<void()> drawFn);
 
 // Register an always-on overlay renderer (runs every frame even while the menu is minimized).
 void OnOverlayDraw(std::function<void(ImDrawList *draw, ImVec2 screen)> callback);

@@ -6,6 +6,7 @@
 //  handled automatically by ModMenu.
 // ============================================================================
 
+#include "ModMenu/BotTab.h"
 #include "ModMenu/MemoryHelper.h"
 #include "ModMenu/ModMenu.h"
 
@@ -43,6 +44,8 @@ void RegisterFeatures() {
         .targetLib = "libil2cpp.so", // Set to "" for non-Unity apps or instant startup
         .defaultTheme = 0,           // 0 = Apple Dark, 1 = Apple Light, 2 = Ocean Blue, 3 = Amethyst Purple
         .defaultScaleIndex = 3,      // 3 = 1.0x
+        .defaultLayout = 1,          // 0 = Apple Sidebar, 1 = Floating Dock (PZ)
+        .liquidGlass = true,
         .startOpen = true,
     });
 
@@ -132,7 +135,13 @@ void RegisterFeatures() {
         }
     });
 
-    // 6. Runs once on a background thread after targetLib maps
+    // 6. Built-in Bot Automation tab (zero ML training, Tap/Swipe/Hold/Key/Callback + RGB triggers)
+    ModBot::RegisterCallback("AutoHeal", []() {
+        ModMenu::Notify("Bot Callback", "AutoHeal triggered", true);
+    });
+    ModBot::RegisterTab("Bot");
+
+    // 7. Runs once on a background thread after targetLib maps
     ModMenu::OnGameReady([](uintptr_t libBase) {
         if (!libBase) return;
         // Example Dobby hook installation:

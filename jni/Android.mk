@@ -24,7 +24,9 @@ LOCAL_SRC_FILES := \
     Main.cpp \
     Features.cpp \
     ModMenu/ModMenu.cpp \
+    ModMenu/BotTab.cpp \
     ModMenu/WorkspaceUI.cpp \
+    ModMenu/LiquidGlass.cpp \
     ModMenu/Overlay.cpp \
     ModMenu/Keyboard.cpp \
     Includes/Utils.cpp \

@@ -1,6 +1,7 @@
 // jni/ModMenu/ModMenu.cpp
 #include "ModMenu.h"
 #include "Keyboard.h"
+#include "LiquidGlass.h"
 #include "MemoryHelper.h"
 #include "Overlay.h"
 #include "Includes/FloatingIcon.h"
@@ -78,6 +79,7 @@ struct TabData {
     std::string title;
     WorkspaceUI::Icon icon = WorkspaceUI::Icon::Tools;
     std::vector<CategorySection> sections;
+    std::function<void()> customDraw;
 };
 
 struct Toast {
@@ -90,7 +92,10 @@ struct Toast {
 constexpr std::array<float, 8> kScaleFactors = {0.75f, 0.85f, 0.95f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f};
 constexpr const char *kScaleLabels[] = {"0.75x", "0.85x", "0.95x", "1.0x", "1.15x", "1.3x", "1.5x", "1.75x"};
 constexpr const char *kThemeLabels[] = {
-    "Apple Dark", "Apple Light", "Ocean Blue", "Amethyst Purple", "Classic Dark", "Classic Light", "ImGui Classic"
+    "Apple Dark", "Apple Light", "Ocean Blue", "Amethyst Purple", "Classic Dark", "Classic Light", "ImGui Classic", "PZ Blue-White"
+};
+constexpr const char *kLayoutLabels[] = {
+    "Apple Sidebar", "Floating Dock (PZ)"
 };
 
 struct EngineState {
@@ -109,6 +114,14 @@ struct EngineState {
     // UI state
     int selectedTheme = 0;
     int selectedScale = 3;
+    int selectedLayout = 1;
+    int selectedAccent = -1;
+    bool liquidGlass = true;
+    float glassBlur = 14.0f;
+    float glassRefraction = 55.0f;
+    float glassDispersion = 0.45f;
+    float glassOpacity = 0.96f;
+    float cornerRadius = 16.f;
     bool applyThemePending = true;
     bool applyScalePending = true;
     bool showToggler = true;
@@ -116,7 +129,7 @@ struct EngineState {
     bool increaseContrast = false;
     bool reduceTransparency = false;
     bool collapsed = false;
-    bool resizableWindow = false;
+    bool resizableWindow = true;
     bool fullScreen = false;
     bool resetWindow = true;
     bool showActiveOnly = false;
@@ -193,6 +206,45 @@ void ApplyItemChange(FeatureItem &it) {
     }
 }
 
+void SyncGlassConfig() {
+    auto &gc = ModGlass::Config();
+    gc.enabled = S().liquidGlass && !S().reduceTransparency;
+    gc.blurRadius = std::clamp(S().glassBlur, 0.0f, 48.0f);
+    gc.refractionAmount = std::clamp(S().glassRefraction, 0.0f, 120.0f);
+    gc.chromaticAberration = std::clamp(S().glassDispersion, 0.0f, 1.0f);
+}
+
+ModGlass::GlassStyle BuildGlassStyle(bool isDockOrPill = false) {
+    const bool isLight = WorkspaceUI::IsLightTheme(S().selectedTheme);
+    ModGlass::GlassStyle st;
+    st.refractionHeight = isDockOrPill ? 18.0f : 24.0f;
+    st.refractionAmount = -std::clamp(S().glassRefraction, 0.0f, 120.0f);
+    st.depthEffect = 0.30f;
+    st.chromaticAberration = std::clamp(S().glassDispersion, 0.0f, 1.0f);
+    if (isLight) {
+        st.tint = ImVec4(0.96f, 0.98f, 1.0f, 0.28f);
+        st.whitePoint = 0.14f;
+        st.contrast = 0.04f;
+        st.chromaMultiplier = 1.05f;
+        st.lighting.innerShadow = 0.10f;
+        st.lighting.rimGlow = 0.34f;
+        st.lighting.specular = 0.48f;
+        st.lighting.outerShadow = 0.16f;
+    } else {
+        st.tint = ImVec4(0.06f, 0.09f, 0.14f, 0.32f);
+        st.whitePoint = -0.06f;
+        st.contrast = 0.08f;
+        st.chromaMultiplier = 1.08f;
+        st.lighting.innerShadow = 0.14f;
+        st.lighting.rimGlow = 0.22f;
+        st.lighting.specular = 0.40f;
+        st.lighting.outerShadow = 0.26f;
+    }
+    st.lighting.shadowExtent = isDockOrPill ? 5.0f : 7.0f;
+    st.lighting.specularPower = 28.0f;
+    return st;
+}
+
 void DrawToasts(ImVec2 screen) {
     std::vector<Toast> active;
     const auto now = std::chrono::steady_clock::now();
@@ -219,17 +271,26 @@ void DrawToasts(ImVec2 screen) {
 
         char winId[48];
         std::snprintf(winId, sizeof(winId), "##ModToast_%zu", static_cast<size_t>(it - active.rbegin()));
+        const bool useGlass = S().liquidGlass && !S().reduceTransparency;
         ImGui::SetNextWindowPos({screen.x - width - margin, yTop}, ImGuiCond_Always);
         ImGui::SetNextWindowSize({width, cardH}, ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 10.f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.f);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, c.childBg);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, useGlass ? 0.f : 1.f);
+        ImVec4 toastBg = c.childBg;
+        if (useGlass) toastBg.w = 0.f;
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, toastBg);
         ImGui::PushStyleColor(ImGuiCol_Border, it->ok ? c.ok : c.danger);
         if (ImGui::Begin(winId, nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                          ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings)) {
             ImVec2 wp = ImGui::GetWindowPos();
             ImVec2 ws = ImGui::GetWindowSize();
+            if (useGlass) {
+                ModGlass::AddRegion(ImGui::GetWindowDrawList(), wp, {wp.x + ws.x, wp.y + ws.y},
+                                    ModGlass::CornerRadii::All(12.f), BuildGlassStyle(true),
+                                    ModGlass::GlassShape::RoundedRect, S().glassOpacity);
+            }
             ImGui::GetWindowDrawList()->AddRectFilled(
                 {wp.x, wp.y + 4.f}, {wp.x + 4.f, wp.y + ws.y - 4.f},
                 ImGui::GetColorU32(it->ok ? c.ok : c.danger), 2.f);
@@ -242,7 +303,7 @@ void DrawToasts(ImVec2 screen) {
         }
         ImGui::End();
         ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar(3);
         yBottom = yTop - 8.f;
     }
 }
@@ -324,10 +385,15 @@ void DrawFloatingPill(ImVec2 screen) {
             const ImVec2 wpMax{wp.x + iconDim, wp.y + iconDim};
             const float radius = iconDim * 0.5f;
             const GLuint tex = GetFloatingIconTexture();
+            if (S().liquidGlass && !S().reduceTransparency) {
+                ModGlass::AddRegion(dl, wp, wpMax, ModGlass::CornerRadii::All(radius),
+                                    BuildGlassStyle(true), ModGlass::GlassShape::Circle, 1.f);
+            }
             if (tex != 0) {
+                const float inset = (S().liquidGlass && !S().reduceTransparency) ? 4.f : 1.5f;
                 dl->AddImageRounded(reinterpret_cast<ImTextureID>(static_cast<intptr_t>(tex)),
-                                    {wp.x + 1.5f, wp.y + 1.5f}, {wpMax.x - 1.5f, wpMax.y - 1.5f},
-                                    {0.f, 0.f}, {1.f, 1.f}, IM_COL32_WHITE, radius - 1.5f);
+                                    {wp.x + inset, wp.y + inset}, {wpMax.x - inset, wpMax.y - inset},
+                                    {0.f, 0.f}, {1.f, 1.f}, IM_COL32_WHITE, radius - inset);
             } else {
                 dl->AddCircleFilled({wp.x + radius, wp.y + radius}, radius - 1.5f,
                                     ImGui::GetColorU32(WorkspaceUI::Colors().childBg));
@@ -523,10 +589,16 @@ void DrawSettingsTab() {
 
     auto drawAppearanceCard = [&]() {
         WorkspaceUI::BeginCard("AppearanceCard", {0.f, 0.f}, 0, ImGuiChildFlags_AutoResizeY);
-        WorkspaceUI::Heading("APPEARANCE", "Apple HIG ImGui skin");
+        WorkspaceUI::Heading("APPEARANCE", "Layouts, themes & liquid glass");
         if (ImGui::BeginTable("AppTbl", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.2f);
             ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Layout");
+            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::Combo("##Layout", &S().selectedLayout, kLayoutLabels, IM_ARRAYSIZE(kLayoutLabels))) {
+                S().selectedLayout = std::clamp(S().selectedLayout, 0, 1);
+            }
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Theme");
             ImGui::TableNextColumn(); ImGui::SetNextItemWidth(-1.f);
@@ -541,15 +613,91 @@ void DrawSettingsTab() {
             }
             ImGui::EndTable();
         }
-        WorkspaceUI::ToggleSwitch("swShowPill", "Floating Pill Toggler", &S().showToggler);
+        ImGui::SetNextItemWidth(-1.f);
+        ImGui::SliderFloat("##CornerRad", &S().cornerRadius, 6.f, 26.f, "Corner Radius: %.0f px");
+        if (ImGui::Button("Center / Reset Size", {-1.f, 0.f})) {
+            S().fullScreen = false;
+            S().collapsed = false;
+            S().resetWindow = true;
+        }
+
+        // PZ 20-color accent picker
+        WorkspaceUI::SectionLabel("ACCENT COLOR");
+        {
+            ImGui::TextUnformatted("Active:");
+            ImGui::SameLine();
+            ImGui::TextColored(WorkspaceUI::Colors().accentText, "%s", WorkspaceUI::AccentName(S().selectedAccent));
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Auto##AccentAuto")) {
+                S().selectedAccent = -1;
+                S().applyThemePending = true;
+            }
+            const float swSz = std::max(22.f, ImGui::GetFontSize() * 1.18f);
+            const float swGap = 6.f;
+            const float avail = ImGui::GetContentRegionAvail().x;
+            float rowX = 0.f;
+            for (int i = 0; i < WorkspaceUI::kAccentCount; ++i) {
+                if (i > 0 && rowX + swSz <= avail) {
+                    ImGui::SameLine(0.f, swGap);
+                } else if (i > 0) {
+                    rowX = 0.f;
+                }
+                ImGui::PushID(i);
+                ImVec4 col = WorkspaceUI::AccentColor(i);
+                ImVec2 sp = ImGui::GetCursorScreenPos();
+                if (ImGui::InvisibleButton("##Swatch", {swSz, swSz})) {
+                    S().selectedAccent = i;
+                    S().applyThemePending = true;
+                }
+                auto *dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(sp, {sp.x + swSz, sp.y + swSz}, ImGui::GetColorU32(col), 6.f);
+                if (S().selectedAccent == i) {
+                    const ImU32 ring = WorkspaceUI::IsLightTheme(S().selectedTheme)
+                        ? IM_COL32(15, 27, 61, 255) : IM_COL32(255, 255, 255, 255);
+                    dl->AddRect({sp.x - 1.5f, sp.y - 1.5f}, {sp.x + swSz + 1.5f, sp.y + swSz + 1.5f},
+                                ring, 7.f, 0, 2.f);
+                } else if (ImGui::IsItemHovered()) {
+                    dl->AddRect(sp, {sp.x + swSz, sp.y + swSz}, IM_COL32(255, 255, 255, 190), 6.f, 0, 1.4f);
+                }
+                ImGui::PopID();
+                rowX += swSz + swGap;
+            }
+        }
+
+        WorkspaceUI::SectionLabel("LIQUID GLASS");
+        if (WorkspaceUI::ToggleSwitch("swGlass", "Liquid Glass", &S().liquidGlass, S().reduceTransparency)) {
+            SyncGlassConfig();
+            S().applyThemePending = true;
+        }
+        WorkspaceUI::StatusChip(
+            ModGlass::IsLiveBackdropActive() ? "Live Refraction (EGL)" : "Stylized (SurfaceView)",
+            ModGlass::IsLiveBackdropActive() ? WorkspaceUI::ChipTone::Ok : WorkspaceUI::ChipTone::Warn);
+        if (S().liquidGlass && !S().reduceTransparency) {
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderFloat("##GlassBlur", &S().glassBlur, 2.f, 36.f, "Glass Blur: %.0f px"))
+                SyncGlassConfig();
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderFloat("##GlassRefr", &S().glassRefraction, 0.f, 100.f, "Refraction: %.0f"))
+                SyncGlassConfig();
+            ImGui::SetNextItemWidth(-1.f);
+            if (ImGui::SliderFloat("##GlassDisp", &S().glassDispersion, 0.f, 1.f, "Dispersion: %.2f"))
+                SyncGlassConfig();
+            ImGui::SetNextItemWidth(-1.f);
+            ImGui::SliderFloat("##GlassOpacity", &S().glassOpacity, 0.35f, 1.0f, "Glass Opacity: %.2f");
+        }
+
+        WorkspaceUI::SectionLabel("OVERLAY CONTROLS");
+        WorkspaceUI::ToggleSwitch("swShowPill", "Floating Icon Toggler", &S().showToggler);
         WorkspaceUI::ToggleSwitch("swTranspPill", "Transparent Toggler", &S().transparentToggler, !S().showToggler);
         bool pass = ModOverlay::Flags().passthrough.load();
         if (WorkspaceUI::ToggleSwitch("swPass", "Touch Passthrough", &pass))
             ModOverlay::Flags().passthrough.store(pass, std::memory_order_release);
         if (WorkspaceUI::ToggleSwitch("swContrast", "Increase Contrast", &S().increaseContrast))
             S().applyThemePending = true;
-        if (WorkspaceUI::ToggleSwitch("swReduceT", "Reduce Transparency", &S().reduceTransparency))
+        if (WorkspaceUI::ToggleSwitch("swReduceT", "Reduce Transparency", &S().reduceTransparency)) {
+            SyncGlassConfig();
             S().applyThemePending = true;
+        }
         int fps = ModOverlay::Flags().maxFps.load();
         ImGui::SetNextItemWidth(-1.f);
         if (ImGui::SliderInt("##MaxFps", &fps, 15, 120, "Overlay FPS: %d"))
@@ -583,6 +731,7 @@ void DrawSettingsTab() {
         if (backendChoice < 0) backendChoice = ModOverlay::IsSurfaceActive() ? 0 : 1;
         ImGui::SetNextItemWidth(-1.f);
         ImGui::Combo("##Backend", &backendChoice, "Surface Overlay (Recommended)\0EGL SwapBuffers Hook\0");
+        ImGui::TextColored(WorkspaceUI::Colors().dim, "EGL Hook enables live background refraction for Liquid Glass.");
         if (ImGui::Button("Save Backend (Restart App)", {-1.f, 0.f})) {
             auto dir = ModOverlay::PrivateDirectory();
             if (!dir.empty()) {
@@ -756,8 +905,11 @@ TabBuilder &TabBuilder::Info(const std::string &text) {
 
 void SetConfig(const MenuConfig &cfg) {
     S().config = cfg;
-    S().selectedTheme = std::clamp(cfg.defaultTheme, 0, 6);
+    S().selectedTheme = std::clamp(cfg.defaultTheme, 0, IM_ARRAYSIZE(kThemeLabels) - 1);
     S().selectedScale = std::clamp(cfg.defaultScaleIndex, 0, static_cast<int>(kScaleFactors.size()) - 1);
+    S().selectedLayout = std::clamp(cfg.defaultLayout, 0, IM_ARRAYSIZE(kLayoutLabels) - 1);
+    S().liquidGlass = cfg.liquidGlass;
+    SyncGlassConfig();
     ModOverlay::Flags().menuOpen.store(cfg.startOpen, std::memory_order_release);
 }
 
@@ -767,8 +919,19 @@ TabBuilder Tab(const std::string &title, WorkspaceUI::Icon icon) {
     for (size_t i = 0; i < S().tabs.size(); ++i) {
         if (S().tabs[i].title == title) return TabBuilder(i);
     }
-    S().tabs.push_back({title, icon, {}});
+    S().tabs.push_back({title, icon, {}, {}});
     return TabBuilder(S().tabs.size() - 1);
+}
+
+void CustomTab(const std::string &title, WorkspaceUI::Icon icon, std::function<void()> drawFn) {
+    for (size_t i = 0; i < S().tabs.size(); ++i) {
+        if (S().tabs[i].title == title) {
+            S().tabs[i].icon = icon;
+            S().tabs[i].customDraw = std::move(drawFn);
+            return;
+        }
+    }
+    S().tabs.push_back({title, icon, {}, std::move(drawFn)});
 }
 
 void OnOverlayDraw(std::function<void(ImDrawList *, ImVec2)> callback) {
@@ -793,6 +956,15 @@ void SaveConfig() {
     j["ui"] = {
         {"theme", S().selectedTheme},
         {"scale", S().selectedScale},
+        {"layout", S().selectedLayout},
+        {"accent", S().selectedAccent},
+        {"liquidGlass", S().liquidGlass},
+        {"glassBlur", S().glassBlur},
+        {"glassRefraction", S().glassRefraction},
+        {"glassDispersion", S().glassDispersion},
+        {"glassOpacity", S().glassOpacity},
+        {"cornerRadius", S().cornerRadius},
+        {"resizableWindow", S().resizableWindow},
         {"showToggler", S().showToggler},
         {"transparentToggler", S().transparentToggler},
         {"increaseContrast", S().increaseContrast},
@@ -827,14 +999,24 @@ void LoadConfig() {
         in >> j;
         if (j.contains("ui") && j["ui"].is_object()) {
             const auto &u = j["ui"];
-            S().selectedTheme = std::clamp(u.value("theme", S().selectedTheme), 0, 6);
+            S().selectedTheme = std::clamp(u.value("theme", S().selectedTheme), 0, IM_ARRAYSIZE(kThemeLabels) - 1);
             S().selectedScale = std::clamp(u.value("scale", S().selectedScale), 0, static_cast<int>(kScaleFactors.size()) - 1);
+            S().selectedLayout = std::clamp(u.value("layout", S().selectedLayout), 0, IM_ARRAYSIZE(kLayoutLabels) - 1);
+            S().selectedAccent = std::clamp(u.value("accent", S().selectedAccent), -1, WorkspaceUI::kAccentCount - 1);
+            S().liquidGlass = u.value("liquidGlass", S().liquidGlass);
+            S().glassBlur = std::clamp(u.value("glassBlur", S().glassBlur), 2.f, 36.f);
+            S().glassRefraction = std::clamp(u.value("glassRefraction", S().glassRefraction), 0.f, 100.f);
+            S().glassDispersion = std::clamp(u.value("glassDispersion", S().glassDispersion), 0.f, 1.f);
+            S().glassOpacity = std::clamp(u.value("glassOpacity", S().glassOpacity), 0.35f, 1.0f);
+            S().cornerRadius = std::clamp(u.value("cornerRadius", S().cornerRadius), 6.f, 26.f);
+            S().resizableWindow = u.value("resizableWindow", S().resizableWindow);
             S().showToggler = u.value("showToggler", S().showToggler);
             S().transparentToggler = u.value("transparentToggler", S().transparentToggler);
             S().increaseContrast = u.value("increaseContrast", S().increaseContrast);
             S().reduceTransparency = u.value("reduceTransparency", S().reduceTransparency);
             ModOverlay::Flags().passthrough.store(u.value("passthrough", true), std::memory_order_release);
             ModOverlay::Flags().maxFps.store(std::clamp(u.value("maxFps", 60), 15, 120), std::memory_order_release);
+            SyncGlassConfig();
             S().applyThemePending = true;
             S().applyScalePending = true;
         }
@@ -914,7 +1096,10 @@ void BootInit() {
 }
 
 void OnImGuiSetup() {
+    SyncGlassConfig();
     WorkspaceUI::SetAccessibility(S().increaseContrast, S().reduceTransparency);
+    WorkspaceUI::SetAccentOverride(S().selectedAccent);
+    WorkspaceUI::SetGlassMode(S().liquidGlass && !S().reduceTransparency);
     WorkspaceUI::ApplyTheme(S().selectedTheme);
     S().baseStyle = ImGui::GetStyle();
     S().hasBaseStyle = true;
@@ -930,7 +1115,10 @@ void DrawFrame() {
 
     if (S().applyThemePending) {
         S().applyThemePending = false;
+        SyncGlassConfig();
         WorkspaceUI::SetAccessibility(S().increaseContrast, S().reduceTransparency);
+        WorkspaceUI::SetAccentOverride(S().selectedAccent);
+        WorkspaceUI::SetGlassMode(S().liquidGlass && !S().reduceTransparency);
         WorkspaceUI::ApplyTheme(S().selectedTheme);
         S().baseStyle = ImGui::GetStyle();
         S().hasBaseStyle = true;
@@ -981,80 +1169,70 @@ void DrawFrame() {
         if (!S().resizableWindow || S().collapsed || S().fullScreen)
             wflags |= ImGuiWindowFlags_NoResize;
 
+        const bool useGlass = S().liquidGlass && !S().reduceTransparency;
+        const bool isPzDock = (S().selectedLayout == static_cast<int>(LayoutPreset::FloatingDockPZ));
+        const bool transparentOuter = useGlass || isPzDock;
+
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, S().cornerRadius);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, transparentOuter ? 0.f : ImGui::GetStyle().WindowBorderSize);
+        if (transparentOuter) {
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.f, 0.f, 0.f, 0.f));
+        }
         if (ImGui::Begin("##ModMenuMain", nullptr, wflags)) {
             S().windowPos = ImGui::GetWindowPos();
             ImVec2 curSz = ImGui::GetWindowSize();
+            const int settingsIdx = static_cast<int>(S().tabs.size());
+            S().activeTab = std::clamp(S().activeTab, 0, settingsIdx);
 
-            // Custom Apple HIG title bar
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 8.f});
-            ImGui::BeginChild("ModTitleBar", {0.f, barH}, ImGuiChildFlags_None,
-                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(S().config.title.c_str());
-            if (!S().config.subtitle.empty()) {
-                ImGui::SameLine();
-                WorkspaceUI::StatusChip(S().config.subtitle.c_str(), WorkspaceUI::ChipTone::Neutral);
+            static bool draggingWindow = false;
+            static bool resizingWindow = false;
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                draggingWindow = false;
+                resizingWindow = false;
             }
-            int activeCount = CountActiveFeatures();
-            if (activeCount > 0) {
-                ImGui::SameLine();
-                char ab[32];
-                std::snprintf(ab, sizeof(ab), "%d ON", activeCount);
-                WorkspaceUI::StatusChip(ab, WorkspaceUI::ChipTone::Ok);
-            }
-
-            const char *modeLbl = S().fullScreen ? "Full" : (S().resizableWindow ? "Resize" : "Fixed");
-            const float rightBtnsW = ImGui::CalcTextSize(modeLbl).x + ImGui::CalcTextSize("X").x + 48.f;
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.f, ImGui::GetWindowWidth() - rightBtnsW));
-            if (ImGui::SmallButton(modeLbl)) {
-                if (S().fullScreen) {
-                    S().fullScreen = false;
-                    S().resizableWindow = false;
-                    S().resetWindow = true;
-                } else if (S().resizableWindow) {
-                    S().fullScreen = true;
-                    S().resetWindow = true;
-                } else {
-                    S().resizableWindow = true;
+            if (S().resizableWindow && !S().fullScreen && !S().collapsed &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                const float mx = io.MousePos.x;
+                const float my = io.MousePos.y;
+                if (mx >= S().windowPos.x + curSz.x - 28.f && mx <= S().windowPos.x + curSz.x &&
+                    my >= S().windowPos.y + curSz.y - 28.f && my <= S().windowPos.y + curSz.y) {
+                    resizingWindow = true;
                 }
             }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("X##HideMenu")) {
-                ModOverlay::Flags().menuOpen.store(false, std::memory_order_release);
-            }
 
-            // Bottom hairline divider
-            {
-                ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-                ImGui::GetWindowDrawList()->AddLine(
-                    {wp.x, wp.y + ws.y - 1.f}, {wp.x + ws.x, wp.y + ws.y - 1.f},
-                    ImGui::GetColorU32(WorkspaceUI::Colors().border), 1.f);
-            }
-
-            // Drag title bar to move window
-            static bool draggingTitle = false;
-            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) draggingTitle = false;
-            if (!S().fullScreen) {
-                if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-                    draggingTitle = true;
-                if (draggingTitle && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.f)) {
-                    ImVec2 nextPos = {S().windowPos.x + io.MouseDelta.x, S().windowPos.y + io.MouseDelta.y};
-                    WorkspaceUI::FitWindow(screen, nextPos, curSz);
-                    ImGui::SetWindowPos("##ModMenuMain", nextPos);
-                    S().windowPos = nextPos;
+            auto armDrag = [&]() {
+                if (!S().fullScreen && !resizingWindow &&
+                    ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    draggingWindow = true;
                 }
-            }
-            ImGui::EndChild();
-            ImGui::PopStyleVar();
+            };
 
-            if (!S().collapsed) {
-                ImGui::SetCursorPos({12.f, ImGui::GetCursorPosY() + 6.f});
-                ImGui::BeginChild("ModBody", {curSz.x - 24.f, curSz.y - barH - 14.f}, ImGuiChildFlags_None,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            auto drawWindowControls = [&]() {
+                const char *modeLbl = S().fullScreen ? "Full" : (S().resizableWindow ? "Resize" : "Fixed");
+                const float rightBtnsW = ImGui::CalcTextSize(modeLbl).x + ImGui::CalcTextSize("X").x + 64.f;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.f, ImGui::GetWindowWidth() - rightBtnsW));
+                if (ImGui::SmallButton(modeLbl)) {
+                    if (S().fullScreen) {
+                        S().fullScreen = false;
+                        S().resizableWindow = false;
+                        S().resetWindow = true;
+                    } else if (S().resizableWindow) {
+                        S().fullScreen = true;
+                        S().resetWindow = true;
+                    } else {
+                        S().resizableWindow = true;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("X##HideMenu")) {
+                    ModOverlay::Flags().menuOpen.store(false, std::memory_order_release);
+                }
+            };
 
-                // Search & Active-only bar
-                const float activeBtnW = ImGui::CalcTextSize("Active Only").x + 28.f;
+            auto drawSearchRow = [&]() {
+                const float activeBtnW = ImGui::CalcTextSize("Active Only").x + ImGui::GetFrameHeight() * 1.9f + 24.f;
                 const float clearW = S().searchQuery.empty() ? 0.f : (ImGui::CalcTextSize("Clear").x + 22.f);
                 ImGui::SetNextItemWidth(std::max(100.f, ImGui::GetContentRegionAvail().x - activeBtnW - clearW - 14.f));
                 ModKeyboard::InputString("##ModSearch", "Search features...", S().searchQuery);
@@ -1064,58 +1242,287 @@ void DrawFrame() {
                 }
                 ImGui::SameLine();
                 WorkspaceUI::ToggleChip("Active Only", &S().showActiveOnly, false);
-                ImGui::Spacing();
+            };
 
-                const int settingsIdx = static_cast<int>(S().tabs.size());
-                S().activeTab = std::clamp(S().activeTab, 0, settingsIdx);
-
-                const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
-                const float sideW = std::clamp(bodyAvail.x * 0.24f, 112.f, 180.f);
-                const float gap = 10.f;
-
-                ImGui::BeginChild("ModSidebar", {sideW, bodyAvail.y}, ImGuiChildFlags_None,
-                                  ImGuiWindowFlags_NoScrollWithMouse);
-                for (int i = 0; i < static_cast<int>(S().tabs.size()); ++i) {
-                    char sid[32];
-                    std::snprintf(sid, sizeof(sid), "SideTab_%d", i);
-                    if (WorkspaceUI::SideNavItem(sid, S().tabs[i].title.c_str(), S().tabs[i].icon,
-                                                 S().activeTab == i)) {
-                        S().activeTab = i;
-                    }
-                }
-                ImGui::Spacing();
-                ImGui::Separator();
-                ImGui::Spacing();
-                if (WorkspaceUI::SideNavItem("SideTab_Settings", "Settings", WorkspaceUI::Icon::Settings,
-                                             S().activeTab == settingsIdx)) {
-                    S().activeTab = settingsIdx;
-                }
-                {
-                    ImVec2 sp = ImGui::GetWindowPos(), ss = ImGui::GetWindowSize();
-                    ImGui::GetWindowDrawList()->AddLine(
-                        {sp.x + ss.x - 1.f, sp.y + 4.f}, {sp.x + ss.x - 1.f, sp.y + ss.y - 4.f},
-                        ImGui::GetColorU32(WorkspaceUI::Colors().border), 1.f);
-                }
-                ImGui::EndChild();
-
-                ImGui::SameLine(0.f, gap);
-                ImGui::BeginChild("ModContent", {0.f, bodyAvail.y}, ImGuiChildFlags_None,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            auto drawActiveTabBody = [&]() {
                 if (S().activeTab < settingsIdx) {
-                    DrawFeatureTab(S().tabs[S().activeTab]);
+                    auto &tab = S().tabs[S().activeTab];
+                    if (tab.customDraw) tab.customDraw();
+                    else DrawFeatureTab(tab);
                 } else {
                     DrawSettingsTab();
                 }
+            };
+
+            if (!isPzDock) {
+                // ---- LAYOUT 0: Apple Sidebar ----
+                if (useGlass) {
+                    ModGlass::AddRegion(ImGui::GetWindowDrawList(), S().windowPos,
+                                        {S().windowPos.x + curSz.x, S().windowPos.y + curSz.y},
+                                        ModGlass::CornerRadii::All(S().cornerRadius),
+                                        BuildGlassStyle(false),
+                                        ModGlass::GlassShape::RoundedRect, S().glassOpacity);
+                }
+
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 8.f});
+                ImGui::BeginChild("ModTitleBar", {0.f, barH}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(S().config.title.c_str());
+                if (!S().config.subtitle.empty()) {
+                    ImGui::SameLine();
+                    WorkspaceUI::StatusChip(S().config.subtitle.c_str(), WorkspaceUI::ChipTone::Neutral);
+                }
+                int activeCount = CountActiveFeatures();
+                if (activeCount > 0) {
+                    ImGui::SameLine();
+                    char ab[32];
+                    std::snprintf(ab, sizeof(ab), "%d ON", activeCount);
+                    WorkspaceUI::StatusChip(ab, WorkspaceUI::ChipTone::Ok);
+                }
+                drawWindowControls();
+                {
+                    ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+                    ImGui::GetWindowDrawList()->AddLine(
+                        {wp.x, wp.y + ws.y - 1.f}, {wp.x + ws.x, wp.y + ws.y - 1.f},
+                        ImGui::GetColorU32(WorkspaceUI::Colors().border), 1.f);
+                }
+                armDrag();
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+
+                if (!S().collapsed) {
+                    ImGui::SetCursorPos({12.f, ImGui::GetCursorPosY() + 6.f});
+                    ImGui::BeginChild("ModBody", {curSz.x - 24.f, curSz.y - barH - 14.f}, ImGuiChildFlags_None,
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+                    drawSearchRow();
+                    ImGui::Spacing();
+
+                    const ImVec2 bodyAvail = ImGui::GetContentRegionAvail();
+                    const float sideW = std::clamp(bodyAvail.x * 0.24f, 112.f, 180.f);
+                    const float gap = 10.f;
+
+                    ImGui::BeginChild("ModSidebar", {sideW, bodyAvail.y}, ImGuiChildFlags_None,
+                                      ImGuiWindowFlags_NoScrollWithMouse);
+                    for (int i = 0; i < static_cast<int>(S().tabs.size()); ++i) {
+                        char sid[32];
+                        std::snprintf(sid, sizeof(sid), "SideTab_%d", i);
+                        if (WorkspaceUI::SideNavItem(sid, S().tabs[i].title.c_str(), S().tabs[i].icon,
+                                                     S().activeTab == i)) {
+                            S().activeTab = i;
+                        }
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::Spacing();
+                    if (WorkspaceUI::SideNavItem("SideTab_Settings", "Settings", WorkspaceUI::Icon::Settings,
+                                                 S().activeTab == settingsIdx)) {
+                        S().activeTab = settingsIdx;
+                    }
+                    {
+                        ImVec2 sp = ImGui::GetWindowPos(), ss = ImGui::GetWindowSize();
+                        ImGui::GetWindowDrawList()->AddLine(
+                            {sp.x + ss.x - 1.f, sp.y + 4.f}, {sp.x + ss.x - 1.f, sp.y + ss.y - 4.f},
+                            ImGui::GetColorU32(WorkspaceUI::Colors().border), 1.f);
+                    }
+                    ImGui::EndChild();
+
+                    ImGui::SameLine(0.f, gap);
+                    ImGui::BeginChild("ModContent", {0.f, bodyAvail.y}, ImGuiChildFlags_None,
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                    drawActiveTabBody();
+                    ImGui::EndChild();
+                    ImGui::EndChild();
+
+                    if (S().resizableWindow && !S().fullScreen) {
+                        WorkspaceUI::DrawResizeGrip(S().windowPos, curSz);
+                    }
+                }
+            } else {
+                // ---- LAYOUT 1: Floating Dock (PZ preset) — two detached rounded cards ----
+                const float dockW = std::clamp(curSz.x * 0.14f, 68.f, 92.f);
+                const float dockGap = 8.f;
+                const float panelW = std::max(120.f, curSz.x - dockW - dockGap);
+                const float cardRadius = S().cornerRadius;
+                const auto &c = WorkspaceUI::Colors();
+                const ImVec4 solidCardBg = WorkspaceUI::IsLightTheme(S().selectedTheme)
+                    ? ImVec4(1.f, 1.f, 1.f, S().reduceTransparency ? 1.f : 0.96f)
+                    : ImVec4(0.08f, 0.10f, 0.14f, S().reduceTransparency ? 1.f : 0.94f);
+                const float footerH = ImGui::GetTextLineHeight() + 18.f;
+
+                // 1) Left Detached Floating Dock
+                if (useGlass) {
+                    ModGlass::AddRegion(ImGui::GetWindowDrawList(), S().windowPos,
+                                        {S().windowPos.x + dockW, S().windowPos.y + curSz.y},
+                                        ModGlass::CornerRadii::All(cardRadius), BuildGlassStyle(true),
+                                        ModGlass::GlassShape::RoundedRect, S().glassOpacity);
+                } else {
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        S().windowPos, {S().windowPos.x + dockW, S().windowPos.y + curSz.y},
+                        ImGui::GetColorU32(solidCardBg), cardRadius);
+                    ImGui::GetWindowDrawList()->AddRect(
+                        S().windowPos, {S().windowPos.x + dockW, S().windowPos.y + curSz.y},
+                        ImGui::GetColorU32(c.border), cardRadius, 0, 1.f);
+                }
+
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, cardRadius);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6.f, 8.f});
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.f, 0.f, 0.f, 0.f));
+                ImGui::BeginChild("ModPzDock", {dockW, curSz.y},
+                                  ImGuiChildFlags_AlwaysUseWindowPadding,
+                                  ImGuiWindowFlags_NoScrollWithMouse);
+                for (int i = 0; i < static_cast<int>(S().tabs.size()); ++i) {
+                    char sid[32];
+                    std::snprintf(sid, sizeof(sid), "DockTab_%d", i);
+                    if (WorkspaceUI::DockNavItem(sid, S().tabs[i].title.c_str(), S().tabs[i].icon,
+                                                 S().activeTab == i)) {
+                        S().activeTab = i;
+                    }
+                    ImGui::Dummy({0.f, 3.f});
+                }
+                ImGui::Separator();
+                ImGui::Dummy({0.f, 3.f});
+                if (WorkspaceUI::DockNavItem("DockTab_Settings", "Settings", WorkspaceUI::Icon::Settings,
+                                             S().activeTab == settingsIdx)) {
+                    S().activeTab = settingsIdx;
+                }
+                armDrag();
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar(2);
+
+                // 2) Right Detached Main Panel
+                const ImVec2 panelPos{S().windowPos.x + dockW + dockGap, S().windowPos.y};
+                if (useGlass) {
+                    ModGlass::AddRegion(ImGui::GetWindowDrawList(), panelPos,
+                                        {panelPos.x + panelW, panelPos.y + curSz.y},
+                                        ModGlass::CornerRadii::All(cardRadius), BuildGlassStyle(false),
+                                        ModGlass::GlassShape::RoundedRect, S().glassOpacity);
+                } else {
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        panelPos, {panelPos.x + panelW, panelPos.y + curSz.y},
+                        ImGui::GetColorU32(solidCardBg), cardRadius);
+                    ImGui::GetWindowDrawList()->AddRect(
+                        panelPos, {panelPos.x + panelW, panelPos.y + curSz.y},
+                        ImGui::GetColorU32(c.border), cardRadius, 0, 1.f);
+                }
+
+                ImGui::SetCursorPos({dockW + dockGap, 0.f});
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, cardRadius);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.f, 0.f, 0.f, 0.f));
+                ImGui::BeginChild("ModPzPanel", {panelW, curSz.y}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+
+                // PZ Header Bar (draggable)
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12.f, 7.f});
+                ImGui::BeginChild("ModPzHeader", {panelW, barH}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                {
+                    ImVec2 hp = ImGui::GetCursorScreenPos();
+                    const float em = std::max(10.f, ImGui::GetFontSize() * 0.62f);
+                    const float ey = hp.y + (ImGui::GetFrameHeight() - em) * 0.5f;
+                    ImGui::GetWindowDrawList()->AddRectFilled(
+                        {hp.x, ey}, {hp.x + em, ey + em}, ImGui::GetColorU32(c.brand), 3.f);
+                    ImGui::Dummy({em + 6.f, 1.f});
+                }
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(S().config.title.c_str());
+                int activeCount = CountActiveFeatures();
+                if (activeCount > 0) {
+                    ImGui::SameLine();
+                    char ab[32];
+                    std::snprintf(ab, sizeof(ab), "%d ON", activeCount);
+                    WorkspaceUI::StatusChip(ab, WorkspaceUI::ChipTone::Ok);
+                }
+                drawWindowControls();
+                {
+                    ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+                    ImGui::GetWindowDrawList()->AddLine(
+                        {wp.x + 8.f, wp.y + ws.y - 1.f}, {wp.x + ws.x - 8.f, wp.y + ws.y - 1.f},
+                        ImGui::GetColorU32(c.borderSoft), 1.f);
+                }
+                armDrag();
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+
+                // PZ Framed Content Well
+                const float wellH = std::max(60.f, curSz.y - barH - footerH - 14.f);
+                ImGui::SetCursorPos({8.f, barH + 6.f});
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {10.f, 8.f});
+                ImGui::PushStyleColor(ImGuiCol_Border, c.borderSoft);
+                ImGui::BeginChild("ModPzContentWell", {panelW - 16.f, wellH},
+                                  ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                drawSearchRow();
+                ImGui::Spacing();
+                ImGui::BeginChild("ModPzTabInner", {0.f, 0.f}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                drawActiveTabBody();
                 ImGui::EndChild();
                 ImGui::EndChild();
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar(2);
+
+                // PZ Bottom Status Footer Bar
+                ImGui::SetCursorPos({0.f, curSz.y - footerH});
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {12.f, 4.f});
+                ImGui::BeginChild("ModPzFooter", {panelW, footerH}, ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                {
+                    ImVec2 fp = ImGui::GetWindowPos(), fs = ImGui::GetWindowSize();
+                    auto *dl = ImGui::GetWindowDrawList();
+                    dl->AddLine({fp.x + 8.f, fp.y}, {fp.x + fs.x - 8.f, fp.y},
+                                ImGui::GetColorU32(c.borderSoft), 1.f);
+                    const float dotR = 3.5f;
+                    const ImVec2 dc{fp.x + 14.f, fp.y + fs.y * 0.5f};
+                    dl->AddCircleFilled(dc, dotR, IM_COL32(22, 163, 74, 255), 12);
+                    const std::string leftTxt = S().config.subtitle.empty() ? S().config.title : S().config.subtitle;
+                    const float ty = fp.y + (fs.y - ImGui::GetTextLineHeight()) * 0.5f;
+                    dl->AddText({dc.x + dotR + 7.f, ty}, ImGui::GetColorU32(c.dim), leftTxt.c_str());
+
+                    char rightTxt[48];
+                    if (activeCount > 0)
+                        std::snprintf(rightTxt, sizeof(rightTxt), "%d active  ·  Online", activeCount);
+                    else
+                        std::snprintf(rightTxt, sizeof(rightTxt), "Online");
+                    const float rw = ImGui::CalcTextSize(rightTxt).x;
+                    dl->AddText({fp.x + fs.x - rw - 14.f, ty}, ImGui::GetColorU32(c.dim), rightTxt);
+                }
+                armDrag();
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+
+                ImGui::EndChild(); // ModPzPanel
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar(2);
 
                 if (S().resizableWindow && !S().fullScreen) {
                     WorkspaceUI::DrawResizeGrip(S().windowPos, curSz);
                 }
             }
+
+            if (resizingWindow && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.f)) {
+                ImVec2 nextSz = {
+                    std::clamp(curSz.x + io.MouseDelta.x, minW, screen.x - 16.f),
+                    std::clamp(curSz.y + io.MouseDelta.y, 280.f, screen.y - 16.f)
+                };
+                ImGui::SetWindowSize("##ModMenuMain", nextSz);
+            } else if (draggingWindow && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.f)) {
+                ImVec2 nextPos = {S().windowPos.x + io.MouseDelta.x, S().windowPos.y + io.MouseDelta.y};
+                WorkspaceUI::FitWindow(screen, nextPos, curSz);
+                ImGui::SetWindowPos("##ModMenuMain", nextPos);
+                S().windowPos = nextPos;
+            }
         }
         ImGui::End();
-        ImGui::PopStyleVar();
+        if (transparentOuter) {
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopStyleVar(3);
     }
 
     // 4. Toast notifications

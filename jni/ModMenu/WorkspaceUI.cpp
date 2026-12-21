@@ -16,6 +16,22 @@ ImVec4 Color(unsigned rgb, float alpha = 1.f) {
 ThemeColors gThemeColors{};
 bool gIncreaseContrast = false;
 bool gReduceTransparency = false;
+int gAccentOverride = -1;
+bool gGlassMode = false;
+
+constexpr const char *kAccentNames[kAccentCount] = {
+    "Blue", "Indigo", "Violet", "Purple", "Fuchsia",
+    "Pink", "Rose", "Red", "Orange", "Amber",
+    "Yellow", "Lime", "Green", "Emerald", "Teal",
+    "Cyan", "Sky", "Slate", "Brown", "Black"
+};
+
+constexpr unsigned kAccentHex[kAccentCount] = {
+    0x2563EB, 0x4F46E5, 0x7C3AED, 0x9333EA, 0xC026D3,
+    0xDB2777, 0xE11D48, 0xDC2626, 0xEA580C, 0xD97706,
+    0xCA8A04, 0x65A30D, 0x16A34A, 0x059669, 0x0D9488,
+    0x0891B2, 0x0284C7, 0x475569, 0x92400E, 0x111827
+};
 
 ImVec4 Blend(ImVec4 a, ImVec4 b, float t) {
     return {ImLerp(a.x, b.x, t), ImLerp(a.y, b.y, t), ImLerp(a.z, b.z, t), ImLerp(a.w, b.w, t)};
@@ -52,6 +68,14 @@ void DrawIcon(Icon icon, ImVec2 a, float size, ImU32 color) {
         line(.66f, .25f, .90f, .50f);
         line(.90f, .50f, .66f, .75f);
         line(.56f, .18f, .44f, .82f);
+        break;
+    case Icon::Bot:
+        line(.50f, .10f, .50f, .24f);
+        draw->AddCircleFilled(point(.50f, .10f), size * .06f, color);
+        draw->AddRect(point(.20f, .24f), point(.80f, .82f), color, size * .14f, 0, t);
+        draw->AddCircleFilled(point(.37f, .46f), size * .065f, color);
+        draw->AddCircleFilled(point(.63f, .46f), size * .065f, color);
+        line(.36f, .66f, .64f, .66f);
         break;
     case Icon::Menu:
         draw->AddRect(point(.16f, .16f), point(.44f, .44f), color, size * .10f, 0, t);
@@ -136,6 +160,30 @@ void SetAccessibility(bool increaseContrast, bool reduceTransparency) {
     gReduceTransparency = reduceTransparency;
 }
 
+void SetAccentOverride(int accentIndex) {
+    gAccentOverride = (accentIndex >= 0 && accentIndex < kAccentCount) ? accentIndex : -1;
+}
+
+void SetGlassMode(bool enabled) {
+    gGlassMode = enabled;
+}
+
+bool IsLightTheme(int themeIndex) {
+    return themeIndex == static_cast<int>(Theme::AppleLight) ||
+           themeIndex == static_cast<int>(Theme::Light) ||
+           themeIndex == static_cast<int>(Theme::PZLight);
+}
+
+const char *AccentName(int index) {
+    if (index < 0 || index >= kAccentCount) return "Theme Default";
+    return kAccentNames[index];
+}
+
+ImVec4 AccentColor(int index) {
+    if (index < 0 || index >= kAccentCount) return Color(0x2563EB);
+    return Color(kAccentHex[index]);
+}
+
 void ApplyTheme(int themeIndex) {
     auto &s = ImGui::GetStyle();
     s = ImGuiStyle{};
@@ -167,6 +215,103 @@ void ApplyTheme(int themeIndex) {
     const float childAlphaDark = (gReduceTransparency || gIncreaseContrast) ? 1.f : .97f;
     const float winAlphaLight = (gReduceTransparency || gIncreaseContrast) ? 1.f : .97f;
     const float childAlphaLight = (gReduceTransparency || gIncreaseContrast) ? 1.f : .98f;
+
+    auto finalizeTheme = [&] {
+        const bool isLight = IsLightTheme(themeIndex);
+        if (gAccentOverride >= 0 && gAccentOverride < kAccentCount) {
+            ImVec4 acc = Color(kAccentHex[gAccentOverride]);
+            ImVec4 accText = (!isLight && gAccentOverride == 19) ? Color(0xCBD5E1) : acc;
+            if (!isLight) {
+                float lum = 0.2126f * acc.x + 0.7152f * acc.y + 0.0722f * acc.z;
+                if (lum < 0.28f) accText = Blend(acc, Color(0xFFFFFF), 0.45f);
+            }
+            ImVec4 promFill = acc;
+            ImVec4 promHover = Blend(acc, Color(0xFFFFFF), 0.16f);
+            ImVec4 promActive = Blend(acc, Color(0x000000), 0.16f);
+
+            gThemeColors.brand = accText;
+            gThemeColors.accentText = accText;
+            gThemeColors.check = isLight ? acc : accText;
+            gThemeColors.prominentBtn = promFill;
+            gThemeColors.prominentBtnHover = promHover;
+            gThemeColors.prominentBtnActive = promActive;
+
+            s.Colors[ImGuiCol_CheckMark] = gThemeColors.check;
+            s.Colors[ImGuiCol_SliderGrabActive] = accText;
+            s.Colors[ImGuiCol_SeparatorHovered] = accText;
+            s.Colors[ImGuiCol_SeparatorActive] = accText;
+            s.Colors[ImGuiCol_Header] = ImVec4(acc.x, acc.y, acc.z, isLight ? 0.16f : 0.26f);
+            s.Colors[ImGuiCol_HeaderHovered] = ImVec4(acc.x, acc.y, acc.z, isLight ? 0.24f : 0.38f);
+            s.Colors[ImGuiCol_HeaderActive] = ImVec4(acc.x, acc.y, acc.z, isLight ? 0.32f : 0.50f);
+            s.Colors[ImGuiCol_TabActive] = ImVec4(acc.x, acc.y, acc.z, isLight ? 0.16f : 0.24f);
+        }
+
+        if (gGlassMode && !gReduceTransparency) {
+            const float childA = isLight ? 0.56f : 0.42f;
+            s.Colors[ImGuiCol_ChildBg].w = childA;
+            gThemeColors.childBg.w = childA;
+            s.Colors[ImGuiCol_FrameBg].w = isLight ? 0.72f : 0.62f;
+            gThemeColors.frameBg.w = s.Colors[ImGuiCol_FrameBg].w;
+            s.Colors[ImGuiCol_Button].w = isLight ? 0.78f : 0.66f;
+            gThemeColors.button.w = s.Colors[ImGuiCol_Button].w;
+        }
+    };
+
+    if (themeIndex == static_cast<int>(Theme::PZLight)) {
+        // PZ Blue-White Floating Dock preset (from Android-Mod-Menu Menu.java)
+        ImGui::StyleColorsLight(&s);
+        setCommonMetrics();
+        s.WindowRounding = 16.f;
+        s.ChildRounding = 10.f;
+        s.FrameRounding = 8.f;
+        const ImVec4 textPrimary = Color(0x0F1B3D);
+        const ImVec4 textDim = gIncreaseContrast ? Color(0x364466) : Color(0x5B6B93);
+        const ImVec4 borderCol = gIncreaseContrast ? Color(0x7C8CE0) : Color(0xA5B4FC);
+        const ImVec4 hairline = Color(0xDBE5FA);
+        const ImVec4 accent = Color(0x2563EB);
+        const ImVec4 promHover = Color(0x3B82F6);
+        const ImVec4 promActive = Color(0x1D4ED8);
+
+        s.Colors[ImGuiCol_Text] = textPrimary;
+        s.Colors[ImGuiCol_TextDisabled] = textDim;
+        s.Colors[ImGuiCol_WindowBg] = Color(0xFFFFFF, winAlphaLight);
+        s.Colors[ImGuiCol_ChildBg] = Color(0xF3F7FF, childAlphaLight);
+        s.Colors[ImGuiCol_PopupBg] = Color(0xFFFFFF, .99f);
+        s.Colors[ImGuiCol_Border] = borderCol;
+        s.Colors[ImGuiCol_Separator] = hairline;
+        s.Colors[ImGuiCol_SeparatorHovered] = accent;
+        s.Colors[ImGuiCol_SeparatorActive] = accent;
+        s.Colors[ImGuiCol_TitleBg] = Color(0xFFFFFF);
+        s.Colors[ImGuiCol_TitleBgActive] = Color(0xFFFFFF);
+        s.Colors[ImGuiCol_TitleBgCollapsed] = Color(0xFFFFFF);
+        s.Colors[ImGuiCol_FrameBg] = Color(0xEAF1FF);
+        s.Colors[ImGuiCol_FrameBgHovered] = Color(0xDCE8FF);
+        s.Colors[ImGuiCol_FrameBgActive] = Color(0xBFD4FF);
+        s.Colors[ImGuiCol_Button] = Color(0xEAF1FF);
+        s.Colors[ImGuiCol_ButtonHovered] = Color(0xDCE8FF);
+        s.Colors[ImGuiCol_ButtonActive] = Color(0xBFD4FF);
+        s.Colors[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.14f);
+        s.Colors[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.22f);
+        s.Colors[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
+        s.Colors[ImGuiCol_Tab] = Color(0xEEF3FF);
+        s.Colors[ImGuiCol_TabActive] = ImVec4(accent.x, accent.y, accent.z, 0.14f);
+        s.Colors[ImGuiCol_TabHovered] = Color(0xDCE8FF);
+        s.Colors[ImGuiCol_CheckMark] = Color(0x16A34A);
+        s.Colors[ImGuiCol_SliderGrab] = Color(0x5B6B93);
+        s.Colors[ImGuiCol_SliderGrabActive] = accent;
+        s.Colors[ImGuiCol_TableBorderLight] = hairline;
+        s.Colors[ImGuiCol_TableBorderStrong] = borderCol;
+
+        gThemeColors = {
+            accent, Color(0x16A34A), Color(0x16A34A), Color(0xD97706), Color(0xDC2626),
+            textDim, borderCol, hairline,
+            Color(0xF3F7FF, childAlphaLight), Color(0xEAF1FF), Color(0xDCE8FF),
+            Color(0xEAF1FF), Color(0xEEF3FF), ImVec4(accent.x, accent.y, accent.z, 0.14f), Color(0xDCE8FF),
+            accent, promHover, promActive, promActive, Color(0xFFFFFF)
+        };
+        finalizeTheme();
+        return;
+    }
 
     if (themeIndex == static_cast<int>(Theme::AppleDark)) {
         // Apple macOS / iPadOS Dark Vibrancy + deep console elevation (WCAG >= 4.5:1)
@@ -220,6 +365,7 @@ void ApplyTheme(int themeIndex) {
             Color(0x232b3a), Color(0x1b212d), Color(0x1f82f7, .22f), Color(0x262f40),
             promFill, promHover, promActive, accent, Color(0x374258)
         };
+        finalizeTheme();
         return;
     }
 
@@ -272,6 +418,7 @@ void ApplyTheme(int themeIndex) {
             Color(0xe5e5ea), Color(0xe5e5ea), Color(0x007aff, .14f), Color(0xd8d8df),
             promFill, promHover, promActive, promFill, Color(0xffffff)
         };
+        finalizeTheme();
         return;
     }
 
@@ -286,6 +433,7 @@ void ApplyTheme(int themeIndex) {
             s.Colors[ImGuiCol_TabHovered],
             Color(0x0066da), Color(0x0a78f0), Color(0x0054b8), Color(0x6bb8ff), Color(0x48484a)
         };
+        finalizeTheme();
         return;
     }
     if (themeIndex == static_cast<int>(Theme::Light)) {
@@ -299,6 +447,7 @@ void ApplyTheme(int themeIndex) {
             s.Colors[ImGuiCol_TabHovered],
             Color(0x005ec4), Color(0x0a70dd), Color(0x004da3), Color(0x005ec4), Color(0xffffff)
         };
+        finalizeTheme();
         return;
     }
     if (themeIndex == static_cast<int>(Theme::Classic)) {
@@ -312,6 +461,7 @@ void ApplyTheme(int themeIndex) {
             s.Colors[ImGuiCol_TabHovered],
             Color(0x2856a3), Color(0x356cc4), Color(0x1d417d), Color(0x88b4ff), Color(0x52526e)
         };
+        finalizeTheme();
         return;
     }
     if (themeIndex == static_cast<int>(Theme::Purple)) {
@@ -352,6 +502,7 @@ void ApplyTheme(int themeIndex) {
             Color(0x3d3152), Color(0x2b2333), Color(0x5b467a), Color(0x725998),
             Color(0x5b467a), Color(0x725998), Color(0x473561), Color(0xd0c2e8), Color(0x5b467a)
         };
+        finalizeTheme();
         return;
     }
 
@@ -395,6 +546,7 @@ void ApplyTheme(int themeIndex) {
         Color(0x1f2e45), Color(0x1a3052), Color(0x2663b0), Color(0x3075c7),
         Color(0x0066da), Color(0x0a78f0), Color(0x0054b8), Color(0x6bb8ff), Color(0x2663b0)
     };
+    finalizeTheme();
 }
 
 const ThemeColors &Colors() {
@@ -575,6 +727,51 @@ bool SideNavItem(const char *id, const char *label, Icon icon, bool active) {
     draw->PushClipRect({textX, p.y}, {p.x + availW - 6.f, p.y + rowH}, true);
     draw->AddText({textX, textY}, ImGui::GetColorU32(textCol), label ? label : "");
     draw->PopClipRect();
+
+    ImGui::PopID();
+    return clicked;
+}
+
+bool DockNavItem(const char *id, const char *label, Icon icon, bool active) {
+    ImGui::PushID(id);
+    const float availW = std::max(1.f, ImGui::GetContentRegionAvail().x);
+    const float rowH = std::max(50.f, ImGui::GetFontSize() * 2.75f);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##DockNavBtn", {availW, rowH});
+    bool hovered = ImGui::IsItemHovered();
+    bool held = ImGui::IsItemActive();
+
+    const auto &c = Colors();
+    auto *draw = ImGui::GetWindowDrawList();
+    const float rounding = 10.f;
+
+    if (active) {
+        ImVec4 bg(c.brand.x, c.brand.y, c.brand.z, held ? 0.24f : (hovered ? 0.20f : 0.16f));
+        ImVec4 bd(c.brand.x, c.brand.y, c.brand.z, 0.42f);
+        draw->AddRectFilled(p, {p.x + availW, p.y + rowH}, ImGui::GetColorU32(bg), rounding);
+        draw->AddRect(p, {p.x + availW, p.y + rowH}, ImGui::GetColorU32(bd), rounding, 0, 1.f);
+    } else if (hovered || held) {
+        ImVec4 bg(c.tabHover.x, c.tabHover.y, c.tabHover.z, held ? 0.65f : 0.45f);
+        draw->AddRectFilled(p, {p.x + availW, p.y + rowH}, ImGui::GetColorU32(bg), rounding);
+    }
+
+    const float iconSize = std::clamp(ImGui::GetFontSize() * 0.98f, 16.f, 24.f);
+    const float topPad = std::max(5.f, (rowH - iconSize - ImGui::GetTextLineHeight() * 0.85f) * 0.42f);
+    const ImVec2 iconPos{p.x + (availW - iconSize) * 0.5f, p.y + topPad};
+    const ImVec4 itemCol = active ? c.brand : c.dim;
+    DrawIcon(icon, iconPos, iconSize, ImGui::GetColorU32(itemCol));
+
+    if (label && *label) {
+        const float fontScale = 0.78f;
+        ImFont *font = ImGui::GetFont();
+        const float fSize = ImGui::GetFontSize() * fontScale;
+        ImVec2 txtSz = font->CalcTextSizeA(fSize, availW - 4.f, 0.f, label);
+        const float textX = p.x + std::max(2.f, (availW - txtSz.x) * 0.5f);
+        const float textY = std::min(p.y + rowH - fSize - 4.f, iconPos.y + iconSize + 3.f);
+        draw->PushClipRect({p.x + 2.f, p.y}, {p.x + availW - 2.f, p.y + rowH}, true);
+        draw->AddText(font, fSize, {textX, textY}, ImGui::GetColorU32(itemCol), label);
+        draw->PopClipRect();
+    }
 
     ImGui::PopID();
     return clicked;
