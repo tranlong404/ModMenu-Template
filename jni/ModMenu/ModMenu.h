@@ -20,7 +20,7 @@ struct MenuConfig {
     std::string subtitle = "v1.0.0 · ARM64";
     std::string pillText = "MOD";
     std::string targetLib = "libil2cpp.so"; // Leave empty "" to run immediately without waiting for a library.
-    int defaultTheme = 0;                   // 0=AppleDark, 1=AppleLight, 2=Blue, 3=Purple, 4=Dark, 5=Light, 6=Classic, 7=PZLight
+    int defaultTheme = 7;                   // 0=AppleDark, 1=AppleLight, 2=Blue, 3=Purple, 4=Dark, 5=Light, 6=Classic, 7=PZLight
     int defaultScaleIndex = 3;              // 0=0.75x, 1=0.85x, 2=0.95x, 3=1.0x, 4=1.15x, 5=1.3x, 6=1.5x, 7=1.75x
     int defaultLayout = 1;                  // 0=AppleSidebar, 1=FloatingDockPZ
     bool liquidGlass = true;

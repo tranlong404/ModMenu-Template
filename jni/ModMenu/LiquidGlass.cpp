@@ -578,6 +578,7 @@ struct GlassRequest {
     GlassShape shape = GlassShape::RoundedRect;
     float opacity = 1.0f;
     float blurMix = 1.0f;
+    ImVec2 deformation{0.0f, 0.0f};
 };
 
 GlassConfig gConfig{};
@@ -842,7 +843,10 @@ void RenderGlassCallback(const ImDrawList *, const ImDrawCmd *cmd) {
     glUniform4f(gRes.glass.framebuffer,
                 static_cast<float>(gRes.width), static_cast<float>(gRes.height),
                 0.0f, req.shape == GlassShape::Circle ? 1.0f : 0.0f);
-    glUniform4f(gRes.glass.deformation, 0.0f, 0.0f, clampFinite(req.blurMix, 0.0f, 1.0f, 1.0f), 0.0f);
+    glUniform4f(gRes.glass.deformation,
+                clampFinite(req.deformation.x, -0.30f, 0.30f, 0.0f),
+                clampFinite(req.deformation.y, -0.30f, 0.30f, 0.0f),
+                clampFinite(req.blurMix, 0.0f, 1.0f, 1.0f), 0.0f);
 
     const GlassLighting &l = req.style.lighting;
     glUniform4f(gRes.glass.lighting,
@@ -878,7 +882,7 @@ void DrawFallbackGlass(ImDrawList *dl, ImVec2 min, ImVec2 max, float radius,
     }
 
     // 2. Translucent frosted backdrop fill
-    const float fillA = std::clamp((isLight ? 0.78f : 0.74f) * opacity, 0.0f, 0.94f);
+    const float fillA = std::clamp(style.tint.w * opacity, 0.0f, 0.94f);
     const ImVec4 fill = isLight
         ? ImVec4(style.tint.x * 0.98f, style.tint.y * 0.98f, style.tint.z * 0.99f, fillA)
         : ImVec4(style.tint.x * 0.85f + 0.04f, style.tint.y * 0.85f + 0.05f, style.tint.z * 0.85f + 0.07f, fillA);
@@ -922,7 +926,8 @@ bool HasRequests() {
 }
 
 void AddRegion(ImDrawList *drawList, ImVec2 min, ImVec2 max, CornerRadii radii,
-               const GlassStyle &style, GlassShape shape, float opacity, float blurMix) {
+               const GlassStyle &style, GlassShape shape, float opacity, float blurMix,
+               ImVec2 deformation) {
     if (!drawList || !gConfig.enabled || opacity <= 0.0f || max.x <= min.x || max.y <= min.y)
         return;
 
@@ -947,6 +952,7 @@ void AddRegion(ImDrawList *drawList, ImVec2 min, ImVec2 max, CornerRadii radii,
     req.shape = shape;
     req.opacity = opacity;
     req.blurMix = blurMix;
+    req.deformation = deformation;
 
     drawList->AddCallback(RenderGlassCallback, &gRequests[gRequestCount]);
     drawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);

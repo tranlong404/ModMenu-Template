@@ -42,9 +42,9 @@ void RegisterFeatures() {
         .subtitle = "v1.0.0 · ARM64",
         .pillText = "MOD",
         .targetLib = "libil2cpp.so", // Set to "" for non-Unity apps or instant startup
-        .defaultTheme = 0,           // 0 = Apple Dark, 1 = Apple Light, 2 = Ocean Blue, 3 = Amethyst Purple
+        .defaultTheme = 7,           // 7 = PZ Blue-White, 0 = Apple Dark, 1 = Apple Light
         .defaultScaleIndex = 3,      // 3 = 1.0x
-        .defaultLayout = 1,          // 0 = Apple Sidebar, 1 = Floating Dock (PZ)
+        .defaultLayout = 1,          // 0 = Apple Sidebar (ZEUS 2-col), 1 = Floating Dock (PZ)
         .liquidGlass = true,
         .startOpen = true,
     });

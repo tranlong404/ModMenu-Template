@@ -3,10 +3,11 @@
 #include "Keyboard.h"
 #include "LiquidGlass.h"
 #include "Dobby/include/dobby.h"
+#include "Includes/InterFonts.h"
 #include "Includes/Logger.h"
-#include "Includes/Roboto-Regular.h"
 #include "Includes/Utils.h"
 #include "Includes/obfuscate.h"
+#include "WorkspaceUI.h"
 #include "generated/overlay_dex.hpp"
 #include "imgui/backends/imgui_impl_android.h"
 #include "imgui/backends/imgui_impl_opengl3.h"
@@ -175,10 +176,19 @@ void SetupImGuiContext() {
         ImGui::DestroyContext();
         return;
     }
-    io.Fonts->AddFontFromMemoryTTF(Roboto_Regular, sizeof(Roboto_Regular), 38.0f, nullptr,
-                                   io.Fonts->GetGlyphRangesVietnamese());
-    ImGui::GetStyle().ScaleAllSizes(2.0f);
-    ImGui::GetStyle().ScrollbarSize *= 2.2f;
+    ImFontConfig fontCfg;
+    fontCfg.FontDataOwnedByAtlas = false;
+    fontCfg.OversampleH = 2;
+    fontCfg.OversampleV = 2;
+    fontCfg.PixelSnapH = true;
+    const ImWchar *ranges = io.Fonts->GetGlyphRangesVietnamese();
+    ImFont *regFont = io.Fonts->AddFontFromMemoryTTF(
+        const_cast<unsigned char *>(kInterRegular), static_cast<int>(kInterRegularSize),
+        24.0f, &fontCfg, ranges);
+    ImFont *boldFont = io.Fonts->AddFontFromMemoryTTF(
+        const_cast<unsigned char *>(kInterSemiBold), static_cast<int>(kInterSemiBoldSize),
+        24.0f, &fontCfg, ranges);
+    WorkspaceUI::SetFonts(regFont, boldFont);
     ImGui::GetStyle().WindowTitleAlign = ImVec2(0.5f, 0.5f);
 
     if (gInitFn) gInitFn();
@@ -499,12 +509,16 @@ bool IsSurfaceActive() { return gSurfaceActive.load(std::memory_order_acquire); 
 
 void UpdatePointerGestures() {
     static ImGuiID scrollWindow = 0;
+    static ImGuiID inertiaWindow = 0;
     static ImVec2 start, last;
     static bool panning = false;
+    static float velX = 0.f, velY = 0.f;
     auto &g = *ImGui::GetCurrentContext();
     auto &io = g.IO;
     if (io.MouseClicked[0]) {
         scrollWindow = 0;
+        inertiaWindow = 0;
+        velX = velY = 0.f;
         panning = false;
         start = last = io.MousePos;
         auto *w = g.HoveredWindow;
@@ -520,6 +534,25 @@ void UpdatePointerGestures() {
     }
     auto *w = scrollWindow ? ImGui::FindWindowByID(scrollWindow) : nullptr;
     if (!w || !w->WasActive || (!io.MouseDown[0] && !io.MouseReleased[0])) {
+        if (!panning && !io.MouseDown[0] && inertiaWindow != 0) {
+            auto *iw = ImGui::FindWindowByID(inertiaWindow);
+            if (!iw || !iw->WasActive) {
+                inertiaWindow = 0;
+            } else {
+                const float dt = std::clamp(io.DeltaTime, 0.001f, 0.05f);
+                if (iw->ScrollMax.y > 0.f)
+                    ImGui::SetScrollY(iw, std::clamp(iw->Scroll.y + velY * dt, 0.f, iw->ScrollMax.y));
+                if (iw->ScrollMax.x > 0.f)
+                    ImGui::SetScrollX(iw, std::clamp(iw->Scroll.x + velX * dt, 0.f, iw->ScrollMax.x));
+                const float damp = std::pow(0.055f, dt);
+                velX *= damp;
+                velY *= damp;
+                if (std::hypot(velX, velY) < 12.f) {
+                    inertiaWindow = 0;
+                    velX = velY = 0.f;
+                }
+            }
+        }
         scrollWindow = 0;
         panning = false;
         return;
@@ -541,6 +574,9 @@ void UpdatePointerGestures() {
     if (panning) {
         g.MovingWindow = nullptr;
         const ImVec2 delta(io.MousePos.x - last.x, io.MousePos.y - last.y);
+        const float dt = std::clamp(io.DeltaTime, 0.004f, 0.05f);
+        velX = ImLerp(velX, -delta.x / dt, 0.45f);
+        velY = ImLerp(velY, -delta.y / dt, 0.45f);
         if (w->ScrollMax.y > 0.f) ImGui::SetScrollY(w, std::clamp(w->Scroll.y - delta.y, 0.f, w->ScrollMax.y));
         if (w->ScrollMax.x > 0.f && std::abs(dist.x) > std::abs(dist.y))
             ImGui::SetScrollX(w, std::clamp(w->Scroll.x - delta.x, 0.f, w->ScrollMax.x));
@@ -550,6 +586,14 @@ void UpdatePointerGestures() {
     }
     last = io.MousePos;
     if (!io.MouseDown[0]) {
+        if (panning && (std::abs(velY) > 60.f || std::abs(velX) > 60.f)) {
+            inertiaWindow = scrollWindow;
+            velX = std::clamp(velX, -2600.f, 2600.f);
+            velY = std::clamp(velY, -2600.f, 2600.f);
+        } else {
+            inertiaWindow = 0;
+            velX = velY = 0.f;
+        }
         scrollWindow = 0;
         panning = false;
     }

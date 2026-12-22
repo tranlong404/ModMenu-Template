@@ -1,6 +1,7 @@
 #pragma once
 #include "imgui/imgui.h"
 #include <string>
+#include <vector>
 
 // Presentation only. These helpers never attach to IL2CPP or schedule runtime work.
 namespace WorkspaceUI {
@@ -36,6 +37,10 @@ inline constexpr int kAccentCount = 20;
 void SetAccessibility(bool increaseContrast, bool reduceTransparency);
 void SetAccentOverride(int accentIndex);
 void SetGlassMode(bool enabled);
+void SetFonts(ImFont *regular, ImFont *semiBold);
+void PushBold();
+void PopBold();
+ImFont *BoldFont();
 bool IsLightTheme(int themeIndex);
 const char *AccentName(int index);
 ImVec4 AccentColor(int index);
@@ -47,7 +52,9 @@ void PushDestructiveButton();
 void PopDestructiveButton();
 
 void Heading(const char *title, const char *subtitle = nullptr);
+void GroupHeader(const char *kicker, const char *subtitle = nullptr);
 void SectionLabel(const char *title);
+void RowDivider();
 void NextControl(float width);
 std::string Field(const char *label);
 
@@ -57,11 +64,25 @@ void EndCard();
 
 bool BeginNavTab(const char *label, Icon icon, ImGuiTabItemFlags flags = 0);
 void UpdateNavInk(const char *tabBarId);
+void BeginNavGroup(const char *id);
+void EndNavGroup();
 bool SideNavItem(const char *id, const char *label, Icon icon, bool active);
 bool DockNavItem(const char *id, const char *label, Icon icon, bool active);
 
 bool ToggleSwitch(const char *id, const char *label, bool *v, bool disabled = false);
+bool ToggleRow(const char *id, const char *label, const char *desc, bool *v, bool disabled = false);
 bool ToggleChip(const char *label, bool *v, bool locked = false);
+bool AppleSliderFloat(const char *id, const char *label, float *v, float minV, float maxV, const char *fmt = "%.2f");
+bool AppleSliderInt(const char *id, const char *label, int *v, int minV, int maxV, const char *fmt = "%d");
+bool AppleSegmented(const char *id, const char *optA, const char *optB, int *selected);
+bool ApplePicker(const char *id, const char *label, int *selected, const char *const *items, int count);
+bool ApplePickerVec(const char *id, const char *label, int *selected, const std::vector<std::string> &items);
+bool AppleCircleIconButton(const char *id, int iconKind, float size = 28.f);
+bool PZSectionHeader(const char *id, const char *title, bool *open);
+bool PZCheckbox(const char *id, const char *label, bool *v, bool disabled = false);
+bool PZSliderFloat(const char *id, const char *label, float *v, float minV, float maxV, const char *fmt = "%.2f");
+bool PZSliderInt(const char *id, const char *label, int *v, int minV, int maxV, const char *fmt = "%d");
+bool CollapsibleCardHeader(const char *id, const char *title, int activeCount, int totalCount, bool *open);
 void StatusChip(const char *text, ChipTone tone = ChipTone::Neutral);
 void StatTile(const char *id, const char *value, const char *label);
 void ProgressBarPill(float fraction, const char *caption = nullptr);

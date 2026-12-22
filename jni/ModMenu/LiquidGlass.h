@@ -60,7 +60,8 @@ bool HasRequests();
 
 void AddRegion(ImDrawList *drawList, ImVec2 min, ImVec2 max, CornerRadii radii,
                const GlassStyle &style, GlassShape shape = GlassShape::RoundedRect,
-               float opacity = 1.0f, float blurMix = 1.0f);
+               float opacity = 1.0f, float blurMix = 1.0f,
+               ImVec2 deformation = ImVec2(0.0f, 0.0f));
 
 void PrepareBackdrop(int fbWidth, int fbHeight);
 void EndFrame();
